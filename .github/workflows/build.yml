@@ -39,7 +39,7 @@ jobs:
 
   build-ios:
     name: Build Unsigned iOS IPA
-    runs-on: macos-latest
+    runs-on: macos-15
 
     steps:
       - name: Checkout source code
