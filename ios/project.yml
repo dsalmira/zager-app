@@ -1,0 +1,37 @@
+name: Zager
+options:
+  bundleIdPrefix: com.zager
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "5.3.2"
+    CURRENT_PROJECT_VERSION: "11"
+    PRODUCT_BUNDLE_IDENTIFIER: com.zager.app
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGN_IDENTITY: ""
+    ENABLE_BITCODE: "NO"
+
+targets:
+  Zager:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: Zager
+        excludes:
+          - "**/*.md"
+    info:
+      path: Zager/Info.plist
+    settings:
+      base:
+        INFOPLIST_FILE: Zager/Info.plist
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: "NO"
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+    scheme:
+      testTargets: []
