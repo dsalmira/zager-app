@@ -10,6 +10,7 @@ on:
 jobs:
   build:
     name: Build Debug APK
+    if: false # Tạm ngừng build APK, chỉ build iOS IPA
     runs-on: ubuntu-latest
 
     steps:
