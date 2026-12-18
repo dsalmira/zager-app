@@ -1,0 +1,22 @@
+# Build & IDE caches
+.gradle/
+.kotlin/
+build/
+app/build/
+*.apk
+*.aab
+
+# iOS XcodeGen & build outputs
+ios/build/
+ios/Payload/
+ios/*.ipa
+ios/*.xcodeproj/
+ios/xcuserdata/
+
+# Worker local cache
+cloudflare-worker/.wrangler/
+cloudflare-worker/node_modules/
+
+# Archives & OS junk
+*.zip
+.DS_Store

@@ -1,0 +1,11 @@
+name = "zager-server"
+main = "src/index.js"
+compatibility_date = "2024-11-01"
+
+[[durable_objects.bindings]]
+name = "ZAGER_HUB"
+class_name = "ZagerHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ZagerHub"]

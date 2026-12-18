@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "112620637202",
+    "project_id": "zager-39a9a",
+    "storage_bucket": "zager-39a9a.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:112620637202:android:94df8fa0bbf57a863bdccb",
+        "android_client_info": {
+          "package_name": "com.zager.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDiieGxLgihLWMuwZ-nJCQB_5AQA28cbI8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
