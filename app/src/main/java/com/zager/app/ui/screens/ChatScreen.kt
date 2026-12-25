@@ -190,8 +190,25 @@ fun ChatScreen(
     onUpdatePlaylistTracks: suspend (String, String, List<com.zager.app.data.MusicTrack>) -> Result<com.zager.app.data.ListenPlaylist> = { _, _, _ -> Result.failure(Exception("Chưa hỗ trợ")) },
     onLoadPlaylistIntoRoom: (List<com.zager.app.data.MusicTrack>, Boolean) -> Unit = { _, _ -> },
     onSetSleepTimerMinutes: (Int?) -> Unit = {},
-    onSetSleepAfterTrack: () -> Unit = {}
+    onSetSleepAfterTrack: () -> Unit = {},
+    onActivityAction: (activity: String, action: String, extras: org.json.JSONObject) -> Unit = { _, _, _ -> },
+    onLoadActivityState: suspend () -> Unit = {},
+    onLoadActivityLeaderboard: suspend () -> Result<com.zager.app.data.ActivityLeaderboardResult> = { Result.failure(Exception("Chưa hỗ trợ")) },
+    onExportWhiteboardUri: (Uri) -> Unit = {}
 ) {
+    val actRoomKey = remember(currentUserId, friend.id) { com.zager.app.util.ActivitySessionStore.dmRoomKey(currentUserId, friend.id) }
+    val allActRooms by com.zager.app.util.ActivitySessionStore.roomsByKey.collectAsState()
+    val actRooms = allActRooms[actRoomKey].orEmpty()
+    val actWatchReacts by com.zager.app.util.ActivitySessionStore.watchReactions.collectAsState()
+    val actPresets by com.zager.app.util.ActivitySessionStore.presets.collectAsState()
+    val actTriviaCats by com.zager.app.util.ActivitySessionStore.triviaCategories.collectAsState()
+    var showActivityPicker by remember { mutableStateOf(false) }
+    var selectedActivity by remember(friend.id) { mutableStateOf("") }
+    var activityMinimized by remember(friend.id) { mutableStateOf(false) }
+    var showActivityLeaderboard by remember { mutableStateOf(false) }
+    var actLbLoading by remember { mutableStateOf(false) }
+    var actLbData by remember { mutableStateOf<com.zager.app.data.ActivityLeaderboardResult?>(null) }
+    LaunchedEffect(actRoomKey) { onLoadActivityState() }
     val context = LocalContext.current
     val textFontSize = chatFontSp(chatFontSize)
     var inputText by remember(friend.id) { mutableStateOf(initialDraft) }
@@ -799,6 +816,9 @@ fun ChatScreen(
                         IconButton(onClick = { showEmojiBar = !showEmojiBar }) {
                             Icon(imageVector = Icons.Rounded.EmojiEmotions, contentDescription = "Emoji", tint = if (showEmojiBar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        IconButton(onClick = { showActivityPicker = true }, modifier = Modifier.size(36.dp)) {
+                            Text("🎮", fontSize = 18.sp)
+                        }
 
                         OutlinedTextField(
                             value = inputText,
@@ -945,6 +965,31 @@ fun ChatScreen(
                     onOpenSleepTimer = { showSleepTimer = true }
                 )
             }
+            ActivityDockBanner(
+                activeRooms = actRooms,
+                selectedActivity = selectedActivity,
+                minimized = activityMinimized,
+                currentUserId = currentUserId,
+                watchReactions = actWatchReacts,
+                wheelPresets = actPresets,
+                triviaCategories = actTriviaCats,
+                onSelectActivity = { selectedActivity = it },
+                onSetMinimized = { activityMinimized = it },
+                onOpenPicker = { showActivityPicker = true },
+                onOpenLeaderboard = {
+                    showActivityLeaderboard = true
+                    actLbLoading = true
+                    scope.launch {
+                        onLoadActivityLeaderboard().onSuccess { actLbData = it }
+                        actLbLoading = false
+                    }
+                },
+                onAction = onActivityAction,
+                onLocalStroke = { actId, st -> com.zager.app.util.ActivitySessionStore.appendLocalStroke(actRoomKey, actId, st) },
+                onLocalWatchReact = { em -> com.zager.app.util.ActivitySessionStore.pushLocalReaction(em) },
+                onSearchYoutube = onSearchYoutube,
+                onExportWhiteboardUri = onExportWhiteboardUri
+            )
             if (pinnedMessages.isNotEmpty()) {
                 val safePinIdx = pinnedIdx.coerceIn(0, pinnedMessages.lastIndex)
                 val pinned = pinnedMessages[safePinIdx]
@@ -1039,7 +1084,16 @@ fun ChatScreen(
                     if (dayLabel != prevDayLabel) {
                         DateSeparatorPill(dayLabel)
                     }
-                    if (message.type == MessageType.SYSTEM) {
+                    if (message.type == MessageType.GAME_RESULT) {
+                        GameResultChatCard(
+                            rawContent = message.content,
+                            onRematch = { act, extras ->
+                                selectedActivity = act
+                                activityMinimized = false
+                                onActivityAction(act, "start", extras)
+                            }
+                        )
+                    } else if (message.type == MessageType.SYSTEM) {
                         Box(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
                             Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)) {
                                 Text(
@@ -1604,6 +1658,41 @@ fun ChatScreen(
             onDismiss = { showStickerDialog = false }
         )
     }
+    if (showActivityPicker) {
+        ActivityPickerDialog(
+            activeIds = actRooms.keys,
+            onPick = { actId ->
+                showActivityPicker = false
+                selectedActivity = actId
+                activityMinimized = false
+                if (!actRooms.containsKey(actId)) {
+                    if (actId == "watch") {
+                        com.zager.app.util.ActivitySessionStore.ensureLocalWatchSlot(actRoomKey, null)
+                    } else {
+                        val extras = if (actId == "trivia") org.json.JSONObject().put("category", "Tất cả").put("totalQuestions", 5) else org.json.JSONObject()
+                        onActivityAction(actId, "start", extras)
+                    }
+                }
+            },
+            onOpenLeaderboard = {
+                showActivityPicker = false
+                showActivityLeaderboard = true
+                actLbLoading = true
+                scope.launch {
+                    onLoadActivityLeaderboard().onSuccess { actLbData = it }
+                    actLbLoading = false
+                }
+            },
+            onDismiss = { showActivityPicker = false }
+        )
+    }
+    if (showActivityLeaderboard) {
+        ActivityLeaderboardDialog(
+            loading = actLbLoading,
+            data = actLbData,
+            onDismiss = { showActivityLeaderboard = false }
+        )
+    }
     if (showListenPicker) {
         val roomMatches = listenTogetherState != null && listenTogetherState.groupId == null && listenTogetherState.friendId == friend.id
         MultiSourceMusicPickerDialog(
@@ -1806,7 +1895,7 @@ private fun MessageBubble(
                 )
             }
             when (message.type) {
-                MessageType.TEXT, MessageType.SYSTEM -> {
+                MessageType.TEXT, MessageType.SYSTEM, MessageType.GAME_RESULT -> {
                     if (message.isDeleted) {
                         Text(
                             text = "Tin nhắn đã thu hồi",

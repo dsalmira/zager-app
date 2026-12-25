@@ -7,7 +7,8 @@ enum class MessageType {
     AUDIO,
     FILE,
     CALL,
-    SYSTEM
+    SYSTEM,
+    GAME_RESULT
 }
 
 enum class AccentPreset(
@@ -459,4 +460,81 @@ data class NotificationItem(
     val actorAvatarColor: Long,
     val actorAvatarFileId: String? = null,
     val requestStatus: String? = null
+)
+
+data class GameResultScoreItem(
+    val userId: String,
+    val name: String,
+    val score: Int,
+    val won: Boolean
+)
+
+data class GameResultCardData(
+    val activity: String,
+    val title: String,
+    val summary: String,
+    val winnerId: String?,
+    val winnerName: String?,
+    val scores: List<GameResultScoreItem>,
+    val rematchJson: String
+)
+
+fun parseGameResultCard(rawContent: String): GameResultCardData {
+    return runCatching {
+        val o = org.json.JSONObject(rawContent)
+        val arr = o.optJSONArray("scores") ?: org.json.JSONArray()
+        val scores = (0 until arr.length()).mapNotNull { i ->
+            val s = arr.optJSONObject(i) ?: return@mapNotNull null
+            GameResultScoreItem(
+                userId = s.optString("userId"),
+                name = s.optString("name", "Thành viên"),
+                score = s.optInt("score", 0),
+                won = s.optBoolean("won", false)
+            )
+        }
+        val rem = o.optJSONObject("rematch")?.toString() ?: org.json.JSONObject().put("activity", o.optString("activity")).toString()
+        GameResultCardData(
+            activity = o.optString("activity"),
+            title = o.optString("title", "Hoạt động"),
+            summary = o.optString("summary", "Đã hoàn thành"),
+            winnerId = o.optString("winnerId").takeIf { it.isNotBlank() && it != "null" },
+            winnerName = o.optString("winnerName").takeIf { it.isNotBlank() && it != "null" },
+            scores = scores,
+            rematchJson = rem
+        )
+    }.getOrElse {
+        GameResultCardData("", "Hoạt động", rawContent.ifBlank { "Kết quả trò chơi" }, null, null, emptyList(), "{}")
+    }
+}
+
+data class ActivityWheelPreset(
+    val id: String,
+    val label: String,
+    val options: List<String>
+)
+
+data class ActivityLeaderboardPlayer(
+    val userId: String,
+    val displayName: String,
+    val avatarFileId: String? = null,
+    val avatarColor: Long = 0xFF22D3EE,
+    val wins: Int,
+    val games: Int,
+    val points: Int,
+    val currentStreak: Int
+)
+
+data class ActivityRecentMatch(
+    val id: String,
+    val activity: String,
+    val title: String,
+    val summary: String,
+    val createdAt: Long
+)
+
+data class ActivityLeaderboardResult(
+    val roomKey: String,
+    val totalGames: Int,
+    val players: List<ActivityLeaderboardPlayer>,
+    val recent: List<ActivityRecentMatch>
 )

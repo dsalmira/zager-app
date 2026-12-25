@@ -845,6 +845,12 @@ private fun ZagerOnlineApp(
     }
 
     LaunchedEffect(Unit) {
+        com.zager.app.util.ActivitySessionStore.errors.collect { msg ->
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    LaunchedEffect(Unit) {
         refreshServerConfig(manual = false)
         val savedToken = prefs.getAuthToken()
         if (!savedToken.isNullOrBlank()) {
@@ -936,6 +942,10 @@ private fun ZagerOnlineApp(
                         notifications = listOf(event.notification) + notifications
                         if (!event.notification.isRead) unreadNotifCount += 1
                     }
+                }
+
+                is RealtimeEvent.ActivityEvent -> {
+                    com.zager.app.util.ActivitySessionStore.handleWsEvent(event)
                 }
 
                 is RealtimeEvent.ListenTogether -> {
@@ -1956,7 +1966,53 @@ private fun ZagerOnlineApp(
                         onUpdatePlaylistTracks = { pid, name, tracks -> api.updatePlaylistTracks(ZagerPreferences.DEFAULT_SERVER_URL, token, pid, name, tracks) },
                         onLoadPlaylistIntoRoom = { tracks, replace -> com.zager.app.util.ListenTogetherService.sendLoadPlaylist(null, group.id, tracks, replace) },
                         onSetSleepTimerMinutes = { mins -> com.zager.app.util.ListenTogetherService.setSleepTimerMinutes(mins) },
-                        onSetSleepAfterTrack = { com.zager.app.util.ListenTogetherService.setSleepAfterTrack() }
+                        onSetSleepAfterTrack = { com.zager.app.util.ListenTogetherService.setSleepAfterTrack() },
+                        onActivityAction = { act, action, extras ->
+                            com.zager.app.util.ActivitySessionStore.sendAction(
+                                api = api,
+                                roomKey = com.zager.app.util.ActivitySessionStore.groupRoomKey(group.id),
+                                groupId = group.id,
+                                friendId = null,
+                                activity = act,
+                                action = action,
+                                extras = extras
+                            )
+                        },
+                        onLoadActivityState = {
+                            com.zager.app.util.ActivitySessionStore.ensureRoomLoaded(
+                                api = api,
+                                baseUrl = ZagerPreferences.DEFAULT_SERVER_URL,
+                                token = token,
+                                roomKey = com.zager.app.util.ActivitySessionStore.groupRoomKey(group.id)
+                            )
+                        },
+                        onLoadActivityLeaderboard = {
+                            api.getActivityLeaderboard(
+                                ZagerPreferences.DEFAULT_SERVER_URL,
+                                token,
+                                com.zager.app.util.ActivitySessionStore.groupRoomKey(group.id)
+                            )
+                        },
+                        onExportWhiteboardUri = { uri ->
+                            scope.launch {
+                                uploadProgress = 0.01f
+                                transferStatusText = "Đang gửi tranh vẽ..."
+                                val up = api.uploadFileChunked(context, ZagerPreferences.DEFAULT_SERVER_URL, token, uri) { p -> uploadProgress = p }
+                                uploadProgress = null
+                                transferStatusText = null
+                                up.onSuccess { fr ->
+                                    api.sendGroupMessage(
+                                        ZagerPreferences.DEFAULT_SERVER_URL, token, group.id,
+                                        type = MessageType.IMAGE, content = "Tranh vẽ chung",
+                                        fileId = fr.fileId, fileName = fr.fileName,
+                                        fileSizeBytes = fr.sizeBytes, mimeType = fr.mimeType
+                                    ).onSuccess { msg ->
+                                        if (groupMessages.none { it.id == msg.id }) groupMessages = groupMessages + msg
+                                        refreshGroupsList()
+                                    }
+                                }.onFailure { Toast.makeText(context, "Không gửi được tranh vẽ", Toast.LENGTH_SHORT).show() }
+                            }
+                        }
                     )
                 }
             }
@@ -2289,7 +2345,56 @@ private fun ZagerOnlineApp(
                         onUpdatePlaylistTracks = { pid, name, tracks -> api.updatePlaylistTracks(ZagerPreferences.DEFAULT_SERVER_URL, token, pid, name, tracks) },
                         onLoadPlaylistIntoRoom = { tracks, replace -> com.zager.app.util.ListenTogetherService.sendLoadPlaylist(friend.id, null, tracks, replace) },
                         onSetSleepTimerMinutes = { mins -> com.zager.app.util.ListenTogetherService.setSleepTimerMinutes(mins) },
-                        onSetSleepAfterTrack = { com.zager.app.util.ListenTogetherService.setSleepAfterTrack() }
+                        onSetSleepAfterTrack = { com.zager.app.util.ListenTogetherService.setSleepAfterTrack() },
+                        onActivityAction = { act, action, extras ->
+                            com.zager.app.util.ActivitySessionStore.sendAction(
+                                api = api,
+                                roomKey = com.zager.app.util.ActivitySessionStore.dmRoomKey(user.id, friend.id),
+                                groupId = null,
+                                friendId = friend.id,
+                                activity = act,
+                                action = action,
+                                extras = extras
+                            )
+                        },
+                        onLoadActivityState = {
+                            com.zager.app.util.ActivitySessionStore.ensureRoomLoaded(
+                                api = api,
+                                baseUrl = ZagerPreferences.DEFAULT_SERVER_URL,
+                                token = token,
+                                roomKey = com.zager.app.util.ActivitySessionStore.dmRoomKey(user.id, friend.id)
+                            )
+                        },
+                        onLoadActivityLeaderboard = {
+                            api.getActivityLeaderboard(
+                                ZagerPreferences.DEFAULT_SERVER_URL,
+                                token,
+                                com.zager.app.util.ActivitySessionStore.dmRoomKey(user.id, friend.id)
+                            )
+                        },
+                        onExportWhiteboardUri = { uri ->
+                            scope.launch {
+                                uploadProgress = 0.01f
+                                transferStatusText = "Đang gửi tranh vẽ..."
+                                val up = api.uploadFileChunked(context, ZagerPreferences.DEFAULT_SERVER_URL, token, uri) { p -> uploadProgress = p }
+                                uploadProgress = null
+                                transferStatusText = null
+                                up.onSuccess { fr ->
+                                    api.sendMessage(
+                                        ZagerPreferences.DEFAULT_SERVER_URL, token, friend.id,
+                                        type = MessageType.IMAGE, content = "Tranh vẽ chung",
+                                        fileId = fr.fileId, fileName = fr.fileName,
+                                        fileSizeBytes = fr.sizeBytes, mimeType = fr.mimeType
+                                    ).onSuccess { msg ->
+                                        if (chatMessages.none { it.id == msg.id }) {
+                                            chatMessages = chatMessages + msg
+                                            prefs.saveCachedMessages(user.id, friend.id, chatMessages)
+                                        }
+                                        refreshFriendsList()
+                                    }
+                                }.onFailure { Toast.makeText(context, "Không gửi được tranh vẽ", Toast.LENGTH_SHORT).show() }
+                            }
+                        }
                     )
                 }
             }

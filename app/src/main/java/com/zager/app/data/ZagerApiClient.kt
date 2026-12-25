@@ -75,6 +75,18 @@ sealed interface RealtimeEvent {
         val emoji: String = "",
         val room: ListenTogetherState? = null
     ) : RealtimeEvent
+    data class ActivityEvent(
+        val roomKey: String,
+        val groupId: String?,
+        val activity: String,
+        val action: String,
+        val fromUserId: String,
+        val fromDisplayName: String,
+        val stateJson: String? = null,
+        val strokesJson: String? = null,
+        val emoji: String? = null,
+        val error: String? = null
+    ) : RealtimeEvent
 }
 
 data class UploadedFileResult(
@@ -1277,6 +1289,20 @@ class ZagerApiClient {
                             "note_updated" -> _events.tryEmit(RealtimeEvent.NoteUpdated)
                             "group_poll_updated" -> _events.tryEmit(RealtimeEvent.GroupPollUpdated(json.optString("groupId")))
                             "group_read_updated" -> _events.tryEmit(RealtimeEvent.GroupReadUpdated(json.optString("groupId")))
+                            "activity" -> _events.tryEmit(
+                                RealtimeEvent.ActivityEvent(
+                                    roomKey = json.optString("roomKey"),
+                                    groupId = if (json.isNull("groupId")) null else json.optString("groupId").takeIf { it.isNotBlank() },
+                                    activity = json.optString("activity"),
+                                    action = json.optString("action"),
+                                    fromUserId = json.optString("fromUserId"),
+                                    fromDisplayName = json.optString("fromDisplayName", "Thành viên"),
+                                    stateJson = json.optJSONObject("state")?.toString(),
+                                    strokesJson = json.optJSONArray("strokes")?.toString(),
+                                    emoji = json.optString("emoji").takeIf { it.isNotBlank() },
+                                    error = json.optString("error").takeIf { it.isNotBlank() }
+                                )
+                            )
                         }
                     }
                 }
@@ -2453,6 +2479,95 @@ class ZagerApiClient {
                         )
                     }
                 }
+            }
+        }
+    }
+
+    suspend fun getActivityPresets(baseUrl: String): Result<Pair<List<String>, List<ActivityWheelPreset>>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/activities/presets").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                val o = JSONObject(resp.body?.string().orEmpty())
+                val catsArr = o.optJSONArray("triviaCategories") ?: org.json.JSONArray()
+                val cats = (0 until catsArr.length()).mapNotNull { catsArr.optString(it).takeIf(String::isNotBlank) }
+                val wpArr = o.optJSONArray("wheelPresets") ?: org.json.JSONArray()
+                val wps = (0 until wpArr.length()).mapNotNull { idx ->
+                    val po = wpArr.optJSONObject(idx) ?: return@mapNotNull null
+                    val optsArr = po.optJSONArray("options") ?: org.json.JSONArray()
+                    val opts = (0 until optsArr.length()).mapNotNull { j -> optsArr.optString(j).takeIf(String::isNotBlank) }
+                    ActivityWheelPreset(po.optString("id"), po.optString("label"), opts)
+                }
+                cats to wps
+            }
+        }
+    }
+
+    suspend fun getActivityState(baseUrl: String, token: String, roomKey: String): Result<Map<String, JSONObject>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val enc = URLEncoder.encode(roomKey, "UTF-8")
+            val req = Request.Builder()
+                .url("${normalizeBaseUrl(baseUrl)}/api/activities/state?roomKey=$enc")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                val o = JSONObject(resp.body?.string().orEmpty())
+                val acts = o.optJSONObject("activities") ?: JSONObject()
+                val out = mutableMapOf<String, JSONObject>()
+                val keys = acts.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    acts.optJSONObject(k)?.let { out[k] = it }
+                }
+                out
+            }
+        }
+    }
+
+    suspend fun getActivityLeaderboard(baseUrl: String, token: String, roomKey: String): Result<ActivityLeaderboardResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val enc = URLEncoder.encode(roomKey, "UTF-8")
+            val req = Request.Builder()
+                .url("${normalizeBaseUrl(baseUrl)}/api/activities/leaderboard?roomKey=$enc")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                val o = JSONObject(resp.body?.string().orEmpty())
+                val pArr = o.optJSONArray("players") ?: org.json.JSONArray()
+                val players = (0 until pArr.length()).mapNotNull { i ->
+                    val p = pArr.optJSONObject(i) ?: return@mapNotNull null
+                    ActivityLeaderboardPlayer(
+                        userId = p.optString("userId"),
+                        displayName = p.optString("displayName", "Thành viên"),
+                        avatarFileId = p.optString("avatarFileId").takeIf { it.isNotBlank() && it != "null" },
+                        avatarColor = p.optLong("avatarColor", 0xFF22D3EE),
+                        wins = p.optInt("wins", 0),
+                        games = p.optInt("games", 0),
+                        points = p.optInt("points", 0),
+                        currentStreak = p.optInt("currentStreak", 0)
+                    )
+                }
+                val rArr = o.optJSONArray("recent") ?: org.json.JSONArray()
+                val recent = (0 until rArr.length()).mapNotNull { i ->
+                    val r = rArr.optJSONObject(i) ?: return@mapNotNull null
+                    ActivityRecentMatch(
+                        id = r.optString("id"),
+                        activity = r.optString("activity"),
+                        title = r.optString("title"),
+                        summary = r.optString("summary"),
+                        createdAt = r.optLong("createdAt", 0L)
+                    )
+                }
+                ActivityLeaderboardResult(
+                    roomKey = o.optString("roomKey", roomKey),
+                    totalGames = o.optInt("totalGames", 0),
+                    players = players,
+                    recent = recent
+                )
             }
         }
     }

@@ -105,6 +105,7 @@ class ZagerBackgroundService : Service() {
                                 MessageType.FILE -> "[Tệp] ${msg.fileName ?: ""}"
                                 MessageType.CALL -> msg.content
                                 MessageType.SYSTEM -> msg.content
+                                MessageType.GAME_RESULT -> "🎮 ${com.zager.app.data.parseGameResultCard(msg.content).summary}"
                             }
                             NotificationHelper.showMessageNotification(
                                 context = applicationContext,
@@ -130,6 +131,7 @@ class ZagerBackgroundService : Service() {
                                 MessageType.VIDEO -> "[Video] ${gm.fileName ?: ""}"
                                 MessageType.AUDIO -> "[Tin thoại]"
                                 MessageType.FILE -> "[Tệp] ${gm.fileName ?: ""}"
+                                MessageType.GAME_RESULT -> "🎮 ${com.zager.app.data.parseGameResultCard(gm.content).summary}"
                                 else -> gm.content
                             }
                             NotificationHelper.showMessageNotification(

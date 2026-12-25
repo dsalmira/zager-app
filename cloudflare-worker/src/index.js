@@ -1,6 +1,16 @@
 import { DurableObject } from "cloudflare:workers";
 import { WEB_HTML } from "./web_html.js";
 import { ADMIN_HTML } from "./admin_html.js";
+import { ACTIVITY_WEB_JS } from "./activity_web.js";
+import {
+  getActivityPresetsPayload,
+  resolveActivityRoomAccess,
+  getActiveActivitiesForRoom,
+  getActivityLeaderboard,
+  handleActivityEvent,
+  onActivitySocketClose,
+  formatGameResultPreview
+} from "./activity_engine.js";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -204,6 +214,26 @@ export default {
       return new Response(sw, {
         status: 200,
         headers: { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-cache" }
+      });
+    }
+    if (request.method === "GET" && reqUrl.pathname === "/activity_v13.js") {
+      return new Response(ACTIVITY_WEB_JS, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/javascript; charset=utf-8",
+          "Cache-Control": "no-store",
+          ...CORS_HEADERS
+        }
+      });
+    }
+    if (request.method === "GET" && reqUrl.pathname === "/api/activities/presets") {
+      return new Response(JSON.stringify({ ok: true, ...getActivityPresetsPayload() }), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "public, max-age=3600",
+          ...CORS_HEADERS
+        }
       });
     }
     if (request.method === "GET" && reqUrl.pathname === "/api/diag") {
@@ -514,6 +544,8 @@ export class ZagerHub extends DurableObject {
     this.fileMetaCache = new Map();
     this.userCache = new Map();
     this.sessionCache = new Map();
+    this.friendIdsCache = new Map();
+    this.blockedSetCache = new Map();
     this.serverConfigCache = null;
     this.usersCountCache = null;
     this.adminOverviewCache = null;
@@ -562,10 +594,30 @@ export class ZagerHub extends DurableObject {
     this.loginAttempts.delete(key);
   }
 
+  invalidateBlockedCache(userId) {
+    if (!userId) this.blockedSetCache.clear();
+    else this.blockedSetCache.delete(userId);
+  }
+
+  invalidateFriendCache(u1, u2) {
+    if (!u1 && !u2) { this.friendIdsCache.clear(); return; }
+    if (u1) this.friendIdsCache.delete(u1);
+    if (u2) this.friendIdsCache.delete(u2);
+  }
+
   isBlocked(userId, blockedId) {
-    return this.sql
-      .exec("SELECT 1 FROM blocked_users WHERE user_id = ? AND blocked_id = ?", userId, blockedId)
-      .toArray().length > 0;
+    if (!userId || !blockedId) return false;
+    const now = Date.now();
+    let entry = this.blockedSetCache.get(userId);
+    if (!entry || entry.exp <= now) {
+      const rows = this.sql
+        .exec("SELECT blocked_id FROM blocked_users WHERE user_id = ?", userId)
+        .toArray();
+      if (this.blockedSetCache.size > 1000) this.blockedSetCache.clear();
+      entry = { set: new Set(rows.map((r) => r.blocked_id)), exp: now + 60_000 };
+      this.blockedSetCache.set(userId, entry);
+    }
+    return entry.set.has(blockedId);
   }
 
   sanitizeListenTrack(raw) {
@@ -981,10 +1033,14 @@ export class ZagerHub extends DurableObject {
     for (const fid of unique) {
       try {
         const used =
-          this.sql.exec("SELECT 1 FROM profile_posts WHERE file_id = ? OR thumb_file_id = ? LIMIT 1", fid, fid).toArray().length > 0 ||
-          this.sql.exec("SELECT 1 FROM stories WHERE file_id = ? OR thumb_file_id = ? LIMIT 1", fid, fid).toArray().length > 0 ||
-          this.sql.exec("SELECT 1 FROM messages WHERE file_id = ? OR thumb_file_id = ? LIMIT 1", fid, fid).toArray().length > 0 ||
-          this.sql.exec("SELECT 1 FROM group_messages WHERE file_id = ? OR thumb_file_id = ? LIMIT 1", fid, fid).toArray().length > 0 ||
+          this.sql.exec("SELECT 1 FROM profile_posts WHERE file_id = ? LIMIT 1", fid).toArray().length > 0 ||
+          this.sql.exec("SELECT 1 FROM profile_posts WHERE thumb_file_id = ? LIMIT 1", fid).toArray().length > 0 ||
+          this.sql.exec("SELECT 1 FROM stories WHERE file_id = ? LIMIT 1", fid).toArray().length > 0 ||
+          this.sql.exec("SELECT 1 FROM stories WHERE thumb_file_id = ? LIMIT 1", fid).toArray().length > 0 ||
+          this.sql.exec("SELECT 1 FROM messages WHERE file_id = ? LIMIT 1", fid).toArray().length > 0 ||
+          this.sql.exec("SELECT 1 FROM messages WHERE thumb_file_id = ? LIMIT 1", fid).toArray().length > 0 ||
+          this.sql.exec("SELECT 1 FROM group_messages WHERE file_id = ? LIMIT 1", fid).toArray().length > 0 ||
+          this.sql.exec("SELECT 1 FROM group_messages WHERE thumb_file_id = ? LIMIT 1", fid).toArray().length > 0 ||
           this.sql.exec("SELECT 1 FROM users WHERE avatar_file_id = ? LIMIT 1", fid).toArray().length > 0 ||
           this.sql.exec("SELECT 1 FROM user_profiles WHERE cover_file_id = ? LIMIT 1", fid).toArray().length > 0 ||
           this.sql.exec("SELECT 1 FROM groups WHERE avatar_file_id = ? LIMIT 1", fid).toArray().length > 0 ||
@@ -1133,7 +1189,7 @@ export class ZagerHub extends DurableObject {
     try {
       const sv = this.sql.exec("SELECT value FROM server_config WHERE key = 'schema_version'").toArray()[0]?.value;
       ver = Number(sv || 0) || 0;
-      if (ver >= 12) {
+      if (ver >= 13) {
         this.schemaReady = true;
         return;
       }
@@ -1581,7 +1637,29 @@ export class ZagerHub extends DurableObject {
         }
       }
     }
-    this.sql.exec("INSERT OR REPLACE INTO server_config (key, value, updated_at) VALUES ('schema_version', '12', ?)", Date.now());
+    if (ver < 13) {
+      this.sql.exec(`
+        CREATE TABLE IF NOT EXISTS game_results (
+          id TEXT PRIMARY KEY,
+          room_key TEXT NOT NULL,
+          group_id TEXT,
+          activity TEXT NOT NULL,
+          winner_id TEXT,
+          winner_name TEXT,
+          summary TEXT NOT NULL,
+          scores_json TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_game_results_room ON game_results(room_key, created_at DESC);
+        CREATE TABLE IF NOT EXISTS watch_rooms (
+          room_key TEXT PRIMARY KEY,
+          group_id TEXT,
+          room_json TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+      `);
+    }
+    this.sql.exec("INSERT OR REPLACE INTO server_config (key, value, updated_at) VALUES ('schema_version', '13', ?)", Date.now());
     this.serverConfigCache = null;
     this.schemaReady = true;
   }
@@ -1757,17 +1835,29 @@ export class ZagerHub extends DurableObject {
     };
   }
 
+  _getFriendIdsEntry(userId) {
+    if (!userId) return { ids: [], set: new Set(), exp: 0 };
+    const now = Date.now();
+    let entry = this.friendIdsCache.get(userId);
+    if (!entry || entry.exp <= now) {
+      const ids = this.sql
+        .exec("SELECT friend_id FROM friends WHERE user_id = ?", userId)
+        .toArray()
+        .map((r) => r.friend_id);
+      if (this.friendIdsCache.size > 1000) this.friendIdsCache.clear();
+      entry = { ids, set: new Set(ids), exp: now + 60_000 };
+      this.friendIdsCache.set(userId, entry);
+    }
+    return entry;
+  }
+
   getFriendIds(userId) {
-    return this.sql
-      .exec("SELECT friend_id FROM friends WHERE user_id = ?", userId)
-      .toArray()
-      .map((r) => r.friend_id);
+    return [...this._getFriendIdsEntry(userId).ids];
   }
 
   areFriends(userId, otherId) {
-    return Boolean(this.sql
-      .exec("SELECT 1 FROM friends WHERE user_id = ? AND friend_id = ?", userId, otherId)
-      .toArray().length);
+    if (!userId || !otherId) return false;
+    return this._getFriendIdsEntry(userId).set.has(otherId);
   }
 
   createNotification(userId, actor, type, targetId = null, body = "") {
@@ -1840,19 +1930,23 @@ export class ZagerHub extends DurableObject {
     return this.parseAllowedEditIds(groupRow).includes(userId);
   }
 
-  buildGroupDto(userId, g) {
-    const members = this.sql.exec(
-      `SELECT m.user_id AS id, m.role, u.username, u.display_name AS displayName, u.avatar_file_id AS avatarFileId
-       FROM group_members m JOIN users u ON u.id = m.user_id WHERE m.group_id = ? ORDER BY m.joined_at`,
-      g.id
-    ).toArray().map((m) => ({
-      id: m.id,
-      username: m.username,
-      displayName: m.displayName,
-      role: m.role,
-      avatarFileId: m.avatarFileId || null
-    }));
-    const clearedAt = this.getChatClearedAt(userId, `group:${g.id}`);
+  buildGroupDto(userId, g, preloaded = null) {
+    const members = preloaded?.membersByGroup
+      ? (preloaded.membersByGroup.get(g.id) || [])
+      : this.sql.exec(
+          `SELECT m.user_id AS id, m.role, u.username, u.display_name AS displayName, u.avatar_file_id AS avatarFileId
+           FROM group_members m JOIN users u ON u.id = m.user_id WHERE m.group_id = ? ORDER BY m.joined_at`,
+          g.id
+        ).toArray().map((m) => ({
+          id: m.id,
+          username: m.username,
+          displayName: m.displayName,
+          role: m.role,
+          avatarFileId: m.avatarFileId || null
+        }));
+    const clearedAt = preloaded?.clearedByGroup
+      ? Number(preloaded.clearedByGroup.get(g.id) || 0)
+      : this.getChatClearedAt(userId, `group:${g.id}`);
     const lastRow = this.sql.exec(
       `SELECT gm.from_user_id, gm.type, gm.content, gm.file_name, gm.timestamp, u.display_name AS sender_name
        FROM group_messages gm LEFT JOIN users u ON u.id = gm.from_user_id
@@ -1866,14 +1960,17 @@ export class ZagerHub extends DurableObject {
     if (lastRow) {
       lastTime = Number(lastRow.timestamp);
       lastType = lastRow.type;
-      const prefix = lastRow.type === "SYSTEM" ? "" : (lastRow.from_user_id === userId ? "Bạn: " : `${lastRow.sender_name || "Thành viên"}: `);
+      const prefix = (lastRow.type === "SYSTEM" || lastRow.type === "GAME_RESULT") ? "" : (lastRow.from_user_id === userId ? "Bạn: " : `${lastRow.sender_name || "Thành viên"}: `);
       if (lastRow.type === "TEXT" || lastRow.type === "SYSTEM") lastPreview = prefix + lastRow.content;
+      else if (lastRow.type === "GAME_RESULT") lastPreview = formatGameResultPreview(lastRow.content);
       else if (lastRow.type === "IMAGE") lastPreview = prefix + "[Hình ảnh] " + (lastRow.file_name || "");
       else if (lastRow.type === "VIDEO") lastPreview = prefix + "[Video] " + (lastRow.file_name || "");
       else if (lastRow.type === "AUDIO") lastPreview = prefix + "[Tin thoại]";
       else if (lastRow.type === "FILE") lastPreview = prefix + "[Tệp] " + (lastRow.file_name || "");
     }
-    const gp = this.sql.exec("SELECT * FROM group_preferences WHERE user_id = ? AND group_id = ?", userId, g.id).toArray()[0] || {};
+    const gp = preloaded?.prefsByGroup
+      ? (preloaded.prefsByGroup.get(g.id) || {})
+      : (this.sql.exec("SELECT * FROM group_preferences WHERE user_id = ? AND group_id = ?", userId, g.id).toArray()[0] || {});
     return {
       id: g.id,
       name: g.name,
@@ -1950,15 +2047,23 @@ export class ZagerHub extends DurableObject {
     return message;
   }
 
-  buildFriendDto(ownerId, friendRow) {
-    const preferences = this.sql.exec("SELECT * FROM chat_preferences WHERE user_id = ? AND friend_id = ?", ownerId, friendRow.id).toArray()[0] || {};
-    const sharedPeerNick = this.getSharedNickname(ownerId, friendRow.id, friendRow.id);
+  buildFriendDto(ownerId, friendRow, preloaded = null) {
+    const preferences = preloaded?.prefsByFriend
+      ? (preloaded.prefsByFriend.get(friendRow.id) || {})
+      : (this.sql.exec("SELECT * FROM chat_preferences WHERE user_id = ? AND friend_id = ?", ownerId, friendRow.id).toArray()[0] || {});
+    const sharedPeerNick = preloaded?.nickByPairTarget
+      ? (preloaded.nickByPairTarget.get(`${this.pairKey(ownerId, friendRow.id)}:${friendRow.id}`) || null)
+      : this.getSharedNickname(ownerId, friendRow.id, friendRow.id);
     const effectiveNickname = sharedPeerNick || preferences.nickname || null;
-    const clearedAt = this.getChatClearedAt(ownerId, `dm:${friendRow.id}`);
-    const unreadMessages = Number(this.sql.exec(
-      "SELECT COUNT(*) AS count FROM messages WHERE to_user_id = ? AND from_user_id = ? AND is_read = 0 AND timestamp > ?",
-      ownerId, friendRow.id, clearedAt
-    ).one().count);
+    const clearedAt = preloaded?.clearedByFriend
+      ? Number(preloaded.clearedByFriend.get(friendRow.id) || 0)
+      : this.getChatClearedAt(ownerId, `dm:${friendRow.id}`);
+    const unreadMessages = preloaded?.unreadByFriend && clearedAt === 0
+      ? Number(preloaded.unreadByFriend.get(friendRow.id) || 0)
+      : Number(this.sql.exec(
+          "SELECT COUNT(*) AS count FROM messages WHERE to_user_id = ? AND from_user_id = ? AND is_read = 0 AND timestamp > ?",
+          ownerId, friendRow.id, clearedAt
+        ).one().count);
     const unread = unreadMessages + Number(preferences.unread || 0);
     const lastRows = this.sql
       .exec(
@@ -1992,8 +2097,9 @@ export class ZagerHub extends DurableObject {
       const last = lastRows[0];
       lastTime = Number(last.timestamp);
       lastType = last.type;
-      const prefix = last.type === "SYSTEM" ? "" : (last.from_user_id === ownerId ? "Bạn: " : "");
+      const prefix = (last.type === "SYSTEM" || last.type === "GAME_RESULT") ? "" : (last.from_user_id === ownerId ? "Bạn: " : "");
       if (last.type === "TEXT" || last.type === "SYSTEM") lastPreview = prefix + last.content;
+      else if (last.type === "GAME_RESULT") lastPreview = formatGameResultPreview(last.content);
       else if (last.type === "IMAGE") lastPreview = prefix + "[Hình ảnh] " + (last.file_name || "");
       else if (last.type === "VIDEO") lastPreview = prefix + "[Video] " + (last.file_name || "");
       else if (last.type === "AUDIO") lastPreview = prefix + "[Tin thoại]";
@@ -2409,11 +2515,19 @@ export class ZagerHub extends DurableObject {
           `SELECT id, username, display_name, bio, avatar_color, avatar_file_id, created_at, banned_at, ban_reason
            FROM users ORDER BY created_at DESC LIMIT 500`
         ).toArray();
+        const sessionCounts = new Map();
+        for (const sr of this.sql.exec("SELECT user_id, COUNT(*) AS c FROM sessions WHERE revoked_at IS NULL GROUP BY user_id").toArray()) {
+          sessionCounts.set(sr.user_id, Number(sr.c || 0));
+        }
+        const fileBytesByUser = new Map();
+        for (const fr of this.sql.exec("SELECT owner_id, COALESCE(SUM(size_bytes), 0) AS s FROM file_meta GROUP BY owner_id").toArray()) {
+          fileBytesByUser.set(fr.owner_id, Number(fr.s || 0));
+        }
         const users = rows
           .map((u) => {
             const isOnline = this.isUserOnline(u.id);
-            const activeSessionsCount = Number(this.sql.exec("SELECT COUNT(*) AS c FROM sessions WHERE user_id = ? AND revoked_at IS NULL", u.id).one().c);
-            const filesBytes = Number(this.sql.exec("SELECT COALESCE(SUM(size_bytes), 0) AS s FROM file_meta WHERE owner_id = ?", u.id).one().s);
+            const activeSessionsCount = sessionCounts.get(u.id) || 0;
+            const filesBytes = fileBytesByUser.get(u.id) || 0;
             return {
               id: u.id,
               username: u.username,
@@ -2504,14 +2618,31 @@ export class ZagerHub extends DurableObject {
       if (pathname === "/api/admin/groups" && request.method === "GET") {
         const q = String(url.searchParams.get("q") || "").trim().toLowerCase();
         const rows = this.sql.exec("SELECT * FROM groups ORDER BY created_at DESC LIMIT 300").toArray();
+        const membersByGroup = new Map();
+        const msgCountByGroup = new Map();
+        if (rows.length > 0) {
+          const gIds = rows.map((g) => g.id);
+          for (let i = 0; i < gIds.length; i += 400) {
+            const chunk = gIds.slice(i, i + 400);
+            const ph = chunk.map(() => "?").join(",");
+            for (const mr of this.sql.exec(
+              `SELECT gm.group_id, gm.user_id AS id, gm.role, u.username, u.display_name AS displayName
+               FROM group_members gm JOIN users u ON u.id = gm.user_id WHERE gm.group_id IN (${ph})`,
+              ...chunk
+            ).toArray()) {
+              let list = membersByGroup.get(mr.group_id);
+              if (!list) { list = []; membersByGroup.set(mr.group_id, list); }
+              list.push({ id: mr.id, role: mr.role, username: mr.username, displayName: mr.displayName });
+            }
+          }
+          for (const mc of this.sql.exec("SELECT group_id, COUNT(*) AS c FROM group_messages GROUP BY group_id").toArray()) {
+            msgCountByGroup.set(mc.group_id, Number(mc.c || 0));
+          }
+        }
         const groups = rows.map((g) => {
           const owner = this.getUserById(g.owner_id);
-          const members = this.sql.exec(
-            `SELECT gm.user_id AS id, gm.role, u.username, u.display_name AS displayName
-             FROM group_members gm JOIN users u ON u.id = gm.user_id WHERE gm.group_id = ?`,
-            g.id
-          ).toArray();
-          const msgCount = Number(this.sql.exec("SELECT COUNT(*) AS c FROM group_messages WHERE group_id = ?", g.id).one().c);
+          const members = membersByGroup.get(g.id) || [];
+          const msgCount = msgCountByGroup.get(g.id) || 0;
           return {
             id: g.id,
             name: g.name,
@@ -3145,10 +3276,37 @@ export class ZagerHub extends DurableObject {
 
     if (pathname === "/api/friends" && request.method === "GET") {
       const ids = this.getFriendIds(user.id);
+      const prefsByFriend = new Map();
+      const clearedByFriend = new Map();
+      const nickByPairTarget = new Map();
+      const unreadByFriend = new Map();
+      if (ids.length > 0) {
+        for (const p of this.sql.exec("SELECT * FROM chat_preferences WHERE user_id = ?", user.id).toArray()) {
+          prefsByFriend.set(p.friend_id, p);
+        }
+        for (const c of this.sql.exec("SELECT chat_key, cleared_at FROM chat_clears WHERE user_id = ? AND chat_key LIKE 'dm:%'", user.id).toArray()) {
+          clearedByFriend.set(String(c.chat_key).slice(3), Number(c.cleared_at || 0));
+        }
+        const pairKeys = ids.map((fid) => this.pairKey(user.id, fid));
+        for (let i = 0; i < pairKeys.length; i += 400) {
+          const chunk = pairKeys.slice(i, i + 400);
+          const ph = chunk.map(() => "?").join(",");
+          for (const nk of this.sql.exec(`SELECT pair_key, target_user_id, nickname FROM chat_nicknames WHERE pair_key IN (${ph})`, ...chunk).toArray()) {
+            if (nk.nickname) nickByPairTarget.set(`${nk.pair_key}:${nk.target_user_id}`, nk.nickname);
+          }
+        }
+        for (const ur of this.sql.exec(
+          "SELECT from_user_id, COUNT(*) AS c FROM messages WHERE to_user_id = ? AND is_read = 0 GROUP BY from_user_id",
+          user.id
+        ).toArray()) {
+          unreadByFriend.set(ur.from_user_id, Number(ur.c || 0));
+        }
+      }
+      const preloaded = { prefsByFriend, clearedByFriend, nickByPairTarget, unreadByFriend };
       const list = ids
         .map((fid) => this.getUserById(fid))
         .filter(Boolean)
-        .map((f) => this.buildFriendDto(user.id, f))
+        .map((f) => this.buildFriendDto(user.id, f, preloaded))
         .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.lastMessageTime - a.lastMessageTime);
       return jsonResponse({ friends: list });
     }
@@ -3209,6 +3367,7 @@ export class ZagerHub extends DurableObject {
       if (blockedId === user.id || !this.getUserById(blockedId)) return jsonResponse({ error: "Tài khoản không hợp lệ" }, 400);
       if (body.blocked === false) this.sql.exec("DELETE FROM blocked_users WHERE user_id = ? AND blocked_id = ?", user.id, blockedId);
       else this.sql.exec("INSERT OR IGNORE INTO blocked_users (user_id,blocked_id,created_at) VALUES (?,?,?)", user.id, blockedId, Date.now());
+      this.invalidateBlockedCache(user.id);
       return jsonResponse({ ok: true, blocked: body.blocked !== false });
     }
 
@@ -3300,6 +3459,7 @@ export class ZagerHub extends DurableObject {
         this.sql.exec("UPDATE friend_requests SET status = 'ACCEPTED', updated_at = ? WHERE id = ?", now, reverseReq.id);
         this.sql.exec("INSERT OR IGNORE INTO friends (user_id, friend_id, created_at) VALUES (?, ?, ?)", user.id, target.id, now);
         this.sql.exec("INSERT OR IGNORE INTO friends (user_id, friend_id, created_at) VALUES (?, ?, ?)", target.id, user.id, now);
+        this.invalidateFriendCache(user.id, target.id);
         this.sql.exec("UPDATE notifications SET is_read = 1 WHERE user_id = ? AND type = 'FRIEND_REQUEST' AND target_id = ?", user.id, reverseReq.id);
         this.sendToUser(target.id, { event: "friend_added", friend: this.buildFriendDto(target.id, user) });
         this.createNotification(target.id, user, "FRIEND_ACCEPTED", user.id, "đã đồng ý lời mời kết bạn của bạn");
@@ -3392,6 +3552,7 @@ export class ZagerHub extends DurableObject {
       if (action === "accept") {
         this.sql.exec("INSERT OR IGNORE INTO friends (user_id, friend_id, created_at) VALUES (?, ?, ?)", user.id, fr.from_user_id, now);
         this.sql.exec("INSERT OR IGNORE INTO friends (user_id, friend_id, created_at) VALUES (?, ?, ?)", fr.from_user_id, user.id, now);
+        this.invalidateFriendCache(user.id, fr.from_user_id);
         const sender = this.sql.exec("SELECT id, username, display_name, bio, avatar_color, avatar_file_id, created_at FROM users WHERE id = ?", fr.from_user_id).toArray()[0];
         if (sender) {
           this.sendToUser(sender.id, { event: "friend_added", friend: this.buildFriendDto(sender.id, user) });
@@ -3418,6 +3579,7 @@ export class ZagerHub extends DurableObject {
       const friendId = String(body.friendId || "").trim();
       if (!friendId) return jsonResponse({ error: "Thiếu friendId" }, 400);
       this.sql.exec("DELETE FROM friends WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)", user.id, friendId, friendId, user.id);
+      this.invalidateFriendCache(user.id, friendId);
       this.sql.exec(
         "UPDATE friend_requests SET status = 'DECLINED', updated_at = ? WHERE status = 'PENDING' AND ((from_user_id = ? AND to_user_id = ?) OR (from_user_id = ? AND to_user_id = ?))",
         Date.now(), user.id, friendId, friendId, user.id
@@ -3486,8 +3648,34 @@ export class ZagerHub extends DurableObject {
     if (pathname === "/api/groups" && request.method === "GET") {
       const rows = this.sql.exec(`SELECT g.*
         FROM groups g JOIN group_members m ON m.group_id = g.id WHERE m.user_id = ? ORDER BY g.created_at DESC`, user.id).toArray();
+      const membersByGroup = new Map();
+      const clearedByGroup = new Map();
+      const prefsByGroup = new Map();
+      if (rows.length > 0) {
+        const gIds = rows.map((g) => g.id);
+        for (let i = 0; i < gIds.length; i += 400) {
+          const chunk = gIds.slice(i, i + 400);
+          const ph = chunk.map(() => "?").join(",");
+          for (const m of this.sql.exec(
+            `SELECT m.group_id, m.user_id AS id, m.role, u.username, u.display_name AS displayName, u.avatar_file_id AS avatarFileId
+             FROM group_members m JOIN users u ON u.id = m.user_id WHERE m.group_id IN (${ph}) ORDER BY m.joined_at`,
+            ...chunk
+          ).toArray()) {
+            let list = membersByGroup.get(m.group_id);
+            if (!list) { list = []; membersByGroup.set(m.group_id, list); }
+            list.push({ id: m.id, username: m.username, displayName: m.displayName, role: m.role, avatarFileId: m.avatarFileId || null });
+          }
+        }
+        for (const c of this.sql.exec("SELECT chat_key, cleared_at FROM chat_clears WHERE user_id = ? AND chat_key LIKE 'group:%'", user.id).toArray()) {
+          clearedByGroup.set(String(c.chat_key).slice(6), Number(c.cleared_at || 0));
+        }
+        for (const gp of this.sql.exec("SELECT * FROM group_preferences WHERE user_id = ?", user.id).toArray()) {
+          prefsByGroup.set(gp.group_id, gp);
+        }
+      }
+      const preloaded = { membersByGroup, clearedByGroup, prefsByGroup };
       const groups = rows
-        .map((g) => this.buildGroupDto(user.id, g))
+        .map((g) => this.buildGroupDto(user.id, g, preloaded))
         .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.lastMessageTime - a.lastMessageTime);
       return jsonResponse({ groups });
     }
@@ -4179,16 +4367,32 @@ export class ZagerHub extends DurableObject {
       }
       const friendIds = this.getFriendIds(user.id);
       const ids = [user.id, ...friendIds];
+      const noteByUser = new Map();
+      const reactionsByNote = new Map();
+      for (let i = 0; i < ids.length; i += 400) {
+        const chunk = ids.slice(i, i + 400);
+        const ph = chunk.map(() => "?").join(",");
+        for (const n of this.sql.exec(`SELECT * FROM user_notes WHERE user_id IN (${ph}) AND expires_at > ?`, ...chunk, now).toArray()) {
+          noteByUser.set(n.user_id, n);
+        }
+      }
+      const activeNoteOwners = [...noteByUser.keys()];
+      for (let i = 0; i < activeNoteOwners.length; i += 400) {
+        const chunk = activeNoteOwners.slice(i, i + 400);
+        const ph = chunk.map(() => "?").join(",");
+        for (const r of this.sql.exec(`SELECT note_user_id, reactor_id, emoji, created_at FROM note_reactions WHERE note_user_id IN (${ph}) ORDER BY created_at DESC`, ...chunk).toArray()) {
+          let list = reactionsByNote.get(r.note_user_id);
+          if (!list) { list = []; reactionsByNote.set(r.note_user_id, list); }
+          list.push(r);
+        }
+      }
       const notes = [];
       for (const uid of ids) {
-        const n = this.sql.exec("SELECT * FROM user_notes WHERE user_id = ? AND expires_at > ?", uid, now).toArray()[0];
+        const n = noteByUser.get(uid);
         if (!n) continue;
         const u = this.getUserById(uid);
         if (!u) continue;
-        const rRows = this.sql.exec(
-          "SELECT reactor_id, emoji, created_at FROM note_reactions WHERE note_user_id = ? ORDER BY created_at DESC",
-          uid
-        ).toArray();
+        const rRows = reactionsByNote.get(uid) || [];
         const myReaction = rRows.find((r) => r.reactor_id === user.id)?.emoji || null;
         const reactions = uid === user.id
           ? rRows.map((r) => {
@@ -4762,10 +4966,26 @@ export class ZagerHub extends DurableObject {
         "SELECT id, user_id, media_type, file_id, thumb_file_id, caption, music_title, music_artist, music_preview_url, music_artwork_url, created_at, expires_at FROM stories WHERE expires_at > ? ORDER BY created_at DESC LIMIT 120",
         now
       ).toArray().filter((r) => allowed.has(r.user_id));
+      const viewsByStory = new Map();
+      const reactsByStory = new Map();
+      if (rows.length > 0) {
+        const sIds = rows.map((r) => r.id);
+        const ph = sIds.map(() => "?").join(",");
+        for (const v of this.sql.exec(`SELECT story_id, viewer_id, viewed_at FROM story_views WHERE story_id IN (${ph}) ORDER BY viewed_at DESC`, ...sIds).toArray()) {
+          let list = viewsByStory.get(v.story_id);
+          if (!list) { list = []; viewsByStory.set(v.story_id, list); }
+          list.push(v);
+        }
+        for (const rx of this.sql.exec(`SELECT story_id, reactor_id, emoji, created_at FROM story_reactions WHERE story_id IN (${ph}) ORDER BY created_at DESC`, ...sIds).toArray()) {
+          let list = reactsByStory.get(rx.story_id);
+          if (!list) { list = []; reactsByStory.set(rx.story_id, list); }
+          list.push(rx);
+        }
+      }
       const stories = rows.map((r) => {
         const u = this.getUserById(r.user_id);
-        const views = this.sql.exec("SELECT viewer_id, viewed_at FROM story_views WHERE story_id = ? ORDER BY viewed_at DESC", r.id).toArray();
-        const rRows = this.sql.exec("SELECT reactor_id, emoji, created_at FROM story_reactions WHERE story_id = ? ORDER BY created_at DESC", r.id).toArray();
+        const views = viewsByStory.get(r.id) || [];
+        const rRows = reactsByStory.get(r.id) || [];
         const myReaction = rRows.find((x) => x.reactor_id === user.id)?.emoji || null;
         const reactions = r.user_id === user.id
           ? rRows.map((x) => {
@@ -4925,13 +5145,26 @@ export class ZagerHub extends DurableObject {
       const postRows = this.sql.exec(
         "SELECT id, user_id, media_type, file_id, thumb_file_id, caption, created_at FROM profile_posts ORDER BY created_at DESC LIMIT 80"
       ).toArray().filter((p) => allowed.has(p.user_id)).slice(0, 50);
+      const likesByPost = new Map();
+      const commentsByPost = new Map();
+      if (postRows.length > 0) {
+        const pIds = postRows.map((p) => p.id);
+        const ph = pIds.map(() => "?").join(",");
+        for (const lk of this.sql.exec(`SELECT post_id, user_id FROM profile_post_likes WHERE post_id IN (${ph})`, ...pIds).toArray()) {
+          let list = likesByPost.get(lk.post_id);
+          if (!list) { list = []; likesByPost.set(lk.post_id, list); }
+          list.push(lk);
+        }
+        for (const cm of this.sql.exec(`SELECT id, post_id, user_id, content, created_at FROM profile_post_comments WHERE post_id IN (${ph}) ORDER BY created_at ASC`, ...pIds).toArray()) {
+          let list = commentsByPost.get(cm.post_id);
+          if (!list) { list = []; commentsByPost.set(cm.post_id, list); }
+          if (list.length < 50) list.push(cm);
+        }
+      }
       const posts = postRows.map((p) => {
         const author = this.getUserById(p.user_id);
-        const likes = this.sql.exec("SELECT user_id FROM profile_post_likes WHERE post_id = ?", p.id).toArray();
-        const commentRows = this.sql.exec(
-          "SELECT id, user_id, content, created_at FROM profile_post_comments WHERE post_id = ? ORDER BY created_at ASC LIMIT 50",
-          p.id
-        ).toArray();
+        const likes = likesByPost.get(p.id) || [];
+        const commentRows = commentsByPost.get(p.id) || [];
         const comments = commentRows.map((c) => {
           const cu = this.getUserById(c.user_id);
           return {
@@ -4964,6 +5197,28 @@ export class ZagerHub extends DurableObject {
       return jsonResponse({ posts });
     }
 
+    if (pathname === "/api/activities/state" && request.method === "GET") {
+      const groupId = String(url.searchParams.get("groupId") || "").trim();
+      const friendId = String(url.searchParams.get("friendId") || "").trim();
+      const roomKeyParam = String(url.searchParams.get("roomKey") || "").trim();
+      const access = resolveActivityRoomAccess(this, user.id, groupId, friendId, roomKeyParam);
+      if (!access) return jsonResponse({ error: "Không có quyền truy cập phòng hoạt động" }, 403);
+      return jsonResponse({
+        ok: true,
+        roomKey: access.roomKey,
+        activities: getActiveActivitiesForRoom(this, access.roomKey, user.id)
+      });
+    }
+
+    if (pathname === "/api/activities/leaderboard" && request.method === "GET") {
+      const groupId = String(url.searchParams.get("groupId") || "").trim();
+      const friendId = String(url.searchParams.get("friendId") || "").trim();
+      const roomKeyParam = String(url.searchParams.get("roomKey") || "").trim();
+      const access = resolveActivityRoomAccess(this, user.id, groupId, friendId, roomKeyParam);
+      if (!access) return jsonResponse({ error: "Không có quyền xem bảng xếp hạng" }, 403);
+      return jsonResponse({ ok: true, ...getActivityLeaderboard(this, access.roomKey) });
+    }
+
     const profileGetMatch = pathname.match(/^\/api\/profile\/([^/]+)$/);
     if (profileGetMatch && request.method === "GET") {
       const targetId = profileGetMatch[1] === "me" ? user.id : profileGetMatch[1];
@@ -4982,17 +5237,30 @@ export class ZagerHub extends DurableObject {
     const friendCount = Number(this.sql.exec("SELECT COUNT(*) AS c FROM friends WHERE user_id = ?", targetUserId).toArray()[0]?.c || 0);
     const isFriend = targetUserId === viewerUserId
       ? true
-      : this.sql.exec("SELECT 1 FROM friends WHERE user_id = ? AND friend_id = ?", viewerUserId, targetUserId).toArray().length > 0;
+      : this.areFriends(viewerUserId, targetUserId);
     const postRows = this.sql.exec(
       "SELECT id, user_id, media_type, file_id, thumb_file_id, caption, created_at FROM profile_posts WHERE user_id = ? ORDER BY created_at DESC LIMIT 60",
       targetUserId
     ).toArray();
+    const likesByPost = new Map();
+    const commentsByPost = new Map();
+    if (postRows.length > 0) {
+      const pIds = postRows.map((p) => p.id);
+      const ph = pIds.map(() => "?").join(",");
+      for (const lk of this.sql.exec(`SELECT post_id, user_id FROM profile_post_likes WHERE post_id IN (${ph})`, ...pIds).toArray()) {
+        let list = likesByPost.get(lk.post_id);
+        if (!list) { list = []; likesByPost.set(lk.post_id, list); }
+        list.push(lk);
+      }
+      for (const cm of this.sql.exec(`SELECT id, post_id, user_id, content, created_at FROM profile_post_comments WHERE post_id IN (${ph}) ORDER BY created_at ASC`, ...pIds).toArray()) {
+        let list = commentsByPost.get(cm.post_id);
+        if (!list) { list = []; commentsByPost.set(cm.post_id, list); }
+        if (list.length < 50) list.push(cm);
+      }
+    }
     const posts = postRows.map((p) => {
-      const likes = this.sql.exec("SELECT user_id FROM profile_post_likes WHERE post_id = ?", p.id).toArray();
-      const commentRows = this.sql.exec(
-        "SELECT id, user_id, content, created_at FROM profile_post_comments WHERE post_id = ? ORDER BY created_at ASC LIMIT 50",
-        p.id
-      ).toArray();
+      const likes = likesByPost.get(p.id) || [];
+      const commentRows = commentsByPost.get(p.id) || [];
       const comments = commentRows.map((c) => {
         const cu = this.getUserById(c.user_id);
         return {
@@ -5158,6 +5426,11 @@ export class ZagerHub extends DurableObject {
       return;
     }
 
+    if (data.type === "activity") {
+      handleActivityEvent(this, senderId, data);
+      return;
+    }
+
     const toUserId = data.toUserId;
     if (!toUserId) return;
     if (!this.areFriends(senderId, toUserId)) return;
@@ -5266,6 +5539,7 @@ export class ZagerHub extends DurableObject {
       for (const fid of this.getFriendIds(userId)) {
         this.sendToUser(fid, { event: "presence", userId, isOnline: false, lastSeenAt: now });
       }
+      onActivitySocketClose(this, userId);
       if (this.musicRoomListeners) {
         for (const [roomKey, map] of this.musicRoomListeners.entries()) {
           if (map.delete(userId)) {
