@@ -1351,6 +1351,19 @@ fun GroupChatScreen(
     // In-app media viewers
     val imgView = viewerImage
     if (imgView != null) {
+        val imageGallery = remember(messages) {
+            messages.filter { it.type == MessageType.IMAGE && !it.isDeleted && !it.fileId.isNullOrBlank() }
+                .map {
+                    ViewerGalleryImage(
+                        url = resolveFileUrl(it.fileId!!),
+                        fileName = it.fileName ?: "image.jpg",
+                        mimeType = it.mimeType ?: "image/jpeg"
+                    )
+                }
+        }
+        val startIdx = remember(imageGallery, imgView.first) {
+            imageGallery.indexOfFirst { it.url == imgView.first }.coerceAtLeast(0)
+        }
         FullscreenImageViewerDialog(
             imageUrl = imgView.first,
             fileName = imgView.second,
@@ -1361,7 +1374,16 @@ fun GroupChatScreen(
                         .onFailure { Toast.makeText(context, it.message ?: "Không tải được ảnh", Toast.LENGTH_SHORT).show() }
                 }
             },
-            onDismiss = { viewerImage = null }
+            onDismiss = { viewerImage = null },
+            gallery = imageGallery,
+            initialIndex = startIdx,
+            onDownloadItem = { item ->
+                scope.launch {
+                    FileUtils.saveUrlToDownloads(context, item.url, item.fileName, item.mimeType)
+                        .onSuccess { Toast.makeText(context, "Đã lưu ảnh vào Tải xuống", Toast.LENGTH_SHORT).show() }
+                        .onFailure { Toast.makeText(context, it.message ?: "Không tải được ảnh", Toast.LENGTH_SHORT).show() }
+                }
+            }
         )
     }
 

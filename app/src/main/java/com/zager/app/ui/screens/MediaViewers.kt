@@ -34,6 +34,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Reply
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Pause
@@ -153,20 +155,47 @@ fun SwipeToReplyBox(
     }
 }
 
+data class ViewerGalleryImage(
+    val url: String,
+    val fileName: String,
+    val mimeType: String = "image/jpeg"
+)
+
 @Composable
 fun FullscreenImageViewerDialog(
     imageUrl: String,
     fileName: String,
     onDownload: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    gallery: List<ViewerGalleryImage> = emptyList(),
+    initialIndex: Int = 0,
+    onDownloadItem: ((ViewerGalleryImage) -> Unit)? = null
 ) {
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    val items = remember(gallery, imageUrl, fileName) {
+        if (gallery.isNotEmpty()) gallery else listOf(ViewerGalleryImage(imageUrl, fileName))
+    }
+    var currentIndex by remember(items, initialIndex) {
+        mutableIntStateOf(initialIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0)))
+    }
+    val activeItem = items[currentIndex]
+    var scale by remember(currentIndex) { mutableFloatStateOf(1f) }
+    var offset by remember(currentIndex) { mutableStateOf(Offset.Zero) }
     var dismissDragY by remember { mutableFloatStateOf(0f) }
+    var swipeDragX by remember { mutableFloatStateOf(0f) }
+    var viewSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
     val transformableState = rememberTransformableState { zoomChange, offsetChange, _ ->
-        val nextScale = (scale * zoomChange).coerceAtLeast(1f)
+        val nextScale = (scale * zoomChange).coerceIn(1f, 5f)
         scale = nextScale
-        offset = if (nextScale > 1.01f) offset + offsetChange else Offset.Zero
+        if (nextScale > 1.01f) {
+            val maxX = ((viewSize.width * (nextScale - 1f)) / 2f).coerceAtLeast(0f)
+            val maxY = ((viewSize.height * (nextScale - 1f)) / 2f).coerceAtLeast(0f)
+            offset = Offset(
+                (offset.x + offsetChange.x).coerceIn(-maxX, maxX),
+                (offset.y + offsetChange.y).coerceIn(-maxY, maxY)
+            )
+        } else {
+            offset = Offset.Zero
+        }
     }
     Dialog(
         onDismissRequest = onDismiss,
@@ -176,7 +205,7 @@ fun FullscreenImageViewerDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = (1f - (dismissDragY / 650f)).coerceIn(0.3f, 1f)))
-                .pointerInput(scale) {
+                .pointerInput(scale, currentIndex, items.size) {
                     if (scale <= 1.05f) {
                         detectVerticalDragGestures(
                             onDragEnd = {
@@ -189,14 +218,32 @@ fun FullscreenImageViewerDialog(
                         }
                     }
                 }
+                .pointerInput(scale, currentIndex, items.size) {
+                    if (scale <= 1.05f && items.size > 1) {
+                        detectHorizontalDragGestures(
+                            onDragEnd = {
+                                if (swipeDragX < -100f && currentIndex < items.lastIndex) {
+                                    currentIndex++
+                                } else if (swipeDragX > 100f && currentIndex > 0) {
+                                    currentIndex--
+                                }
+                                swipeDragX = 0f
+                            },
+                            onDragCancel = { swipeDragX = 0f }
+                        ) { _, dragAmount ->
+                            swipeDragX += dragAmount
+                        }
+                    }
+                }
         ) {
             AsyncImage(
-                model = imageUrl,
-                contentDescription = fileName,
+                model = activeItem.url,
+                contentDescription = activeItem.fileName,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(Unit) {
+                    .pointerInput(currentIndex) {
+                        viewSize = size
                         detectTapGestures(
                             onDoubleTap = {
                                 if (scale > 1.05f) {
@@ -212,16 +259,64 @@ fun FullscreenImageViewerDialog(
                     .graphicsLayer(
                         scaleX = scale,
                         scaleY = scale,
-                        translationX = offset.x,
+                        translationX = offset.x + if (scale <= 1.05f) swipeDragX * 0.35f else 0f,
                         translationY = offset.y + dismissDragY
                     )
             )
-            ViewerTopBar(fileName = fileName, onDownload = onDownload, onDismiss = onDismiss)
+            ViewerTopBar(
+                fileName = if (items.size > 1) "${activeItem.fileName} (${currentIndex + 1}/${items.size})" else activeItem.fileName,
+                onDownload = {
+                    if (onDownloadItem != null) onDownloadItem(activeItem) else onDownload()
+                },
+                onDismiss = onDismiss
+            )
+            if (items.size > 1) {
+                if (currentIndex > 0) {
+                    IconButton(
+                        onClick = { currentIndex-- },
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(start = 10.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.5f))
+                    ) {
+                        Icon(Icons.Rounded.ChevronLeft, contentDescription = "Ảnh trước", tint = Color.White)
+                    }
+                }
+                if (currentIndex < items.lastIndex) {
+                    IconButton(
+                        onClick = { currentIndex++ },
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 10.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.5f))
+                    ) {
+                        Icon(Icons.Rounded.ChevronRight, contentDescription = "Ảnh sau", tint = Color.White)
+                    }
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.62f),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = if (scale > 1.05f) 74.dp else 24.dp)
+                ) {
+                    Text(
+                        text = "${currentIndex + 1} / ${items.size}",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                    )
+                }
+            }
             if (scale > 1.05f) {
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 32.dp)
+                        .navigationBarsPadding()
+                        .padding(bottom = 26.dp)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.65f))
                         .clickable { scale = 1f; offset = Offset.Zero }

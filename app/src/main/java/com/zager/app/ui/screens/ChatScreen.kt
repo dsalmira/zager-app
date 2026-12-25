@@ -1597,11 +1597,33 @@ fun ChatScreen(
                 onDismiss = { viewingMedia = null }
             )
         } else {
+            val imageGallery = remember(messages) {
+                messages.filter { it.type == MessageType.IMAGE && !it.isDeleted && !it.fileId.isNullOrBlank() }
+                    .map {
+                        ViewerGalleryImage(
+                            url = resolveFileUrl(it.fileId!!),
+                            fileName = it.fileName ?: "image.jpg",
+                            mimeType = it.mimeType ?: "image/jpeg"
+                        )
+                    }
+            }
+            val startIdx = remember(imageGallery, mediaUrl) {
+                imageGallery.indexOfFirst { it.url == mediaUrl }.coerceAtLeast(0)
+            }
             FullscreenImageViewerDialog(
                 imageUrl = mediaUrl,
                 fileName = fileName,
                 onDownload = onSave,
-                onDismiss = { viewingMedia = null }
+                onDismiss = { viewingMedia = null },
+                gallery = imageGallery,
+                initialIndex = startIdx,
+                onDownloadItem = { item ->
+                    scope.launch {
+                        FileUtils.saveUrlToDownloads(context, item.url, item.fileName, item.mimeType)
+                            .onSuccess { Toast.makeText(context, "Đã lưu vào Downloads/Zager", Toast.LENGTH_SHORT).show() }
+                            .onFailure { Toast.makeText(context, it.message ?: "Không thể tải tệp", Toast.LENGTH_SHORT).show() }
+                    }
+                }
             )
         }
     }
