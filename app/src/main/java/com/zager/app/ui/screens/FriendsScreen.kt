@@ -130,15 +130,10 @@ fun FriendsScreen(
     pendingAddUsername: String?,
     onConsumeScannedUsername: () -> Unit,
     notes: List<com.zager.app.data.UserNote> = emptyList(),
-    stories: List<com.zager.app.data.StoryItem> = emptyList(),
     onUpdateMyNote: (text: String, musicTitle: String, musicArtist: String, musicPreviewUrl: String, musicArtworkUrl: String) -> Unit = { _, _, _, _, _ -> },
     onSearchMusic: suspend (String) -> Result<List<com.zager.app.data.MusicTrack>> = { Result.success(emptyList()) },
     onReplyToNote: (friendId: String, noteText: String, replyText: String) -> Unit = { _, _, _ -> },
     onReactToNote: (ownerId: String, emoji: String) -> Unit = { _, _ -> },
-    onAddStoryClick: () -> Unit = {},
-    onStoryViewed: (String) -> Unit = {},
-    onReactToStory: (storyId: String, emoji: String) -> Unit = { _, _ -> },
-    onDeleteStory: (String) -> Unit = {},
     onOpenFeed: () -> Unit = {},
     typingModes: Map<String, String> = emptyMap(),
     folders: List<com.zager.app.data.ChatFolder> = emptyList(),
@@ -342,16 +337,11 @@ fun FriendsScreen(
                     NotesStripRow(
                         currentUser = currentUser,
                         notes = notes,
-                        stories = stories,
                         resolveFileUrl = resolveFileUrl,
                         onUpdateMyNote = onUpdateMyNote,
                         onSearchMusic = onSearchMusic,
                         onReplyToNote = onReplyToNote,
                         onReactToNote = onReactToNote,
-                        onAddStoryClick = onAddStoryClick,
-                        onStoryViewed = onStoryViewed,
-                        onReactToStory = onReactToStory,
-                        onDeleteStory = onDeleteStory,
                         onOpenFriendChat = { uid -> friends.firstOrNull { it.id == uid }?.let(onSelectFriend) }
                     )
 
@@ -1064,7 +1054,7 @@ private fun SearchAndAddFriendDialog(
                                     )
                                 }
                                 if (u.isFriend) {
-                                    Text("Đã là bạn", style = MaterialTheme.typography.labelSmall, color = Color(0xFF22C55E))
+                                    Text("Đã là bạn", style = MaterialTheme.typography.labelSmall, color = com.zager.app.ui.theme.LocalZagerColors.current.online)
                                 } else {
                                     TextButton(
                                         onClick = {

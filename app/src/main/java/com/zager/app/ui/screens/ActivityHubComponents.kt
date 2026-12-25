@@ -175,19 +175,20 @@ fun ActivityPickerDialog(
     onOpenLeaderboard: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val zc = com.zager.app.ui.theme.LocalZagerColors.current
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.55f))
+                .background(Color.Black.copy(alpha = if (zc.isDark) 0.58f else 0.36f))
                 .clickable(onClick = onDismiss)
                 .padding(16.dp),
             contentAlignment = Alignment.BottomCenter
         ) {
             Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = Color(0xFF0F172A),
-                border = BorderStroke(1.dp, Color(0xFF22D3EE).copy(alpha = 0.35f)),
+                shape = RoundedCornerShape(26.dp),
+                color = zc.glassSurfaceStrong,
+                border = BorderStroke(1.dp, zc.glassBorderStrong),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(enabled = false) {}
@@ -202,16 +203,16 @@ fun ActivityPickerDialog(
                             "🎮 Phòng chơi & Hoạt động",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             TextButton(onClick = onOpenLeaderboard) {
-                                Icon(Icons.Rounded.EmojiEvents, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.EmojiEvents, contentDescription = null, modifier = Modifier.size(16.dp), tint = zc.warning)
                                 Spacer(Modifier.width(4.dp))
-                                Text("BXH")
+                                Text("BXH", color = zc.accentText)
                             }
                             IconButton(onClick = onDismiss) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Đóng", tint = Color(0xFF94A3B8))
+                                Icon(Icons.Rounded.Close, contentDescription = "Đóng", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -226,11 +227,11 @@ fun ActivityPickerDialog(
                                 pair.forEach { item ->
                                     val isOpen = activeIds.contains(item.id)
                                     Surface(
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = if (isOpen) Color(0xFF0E7490).copy(alpha = 0.35f) else Color(0xFF1E293B),
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = if (isOpen) zc.accentSoft else zc.glassSurfaceAlt,
                                         border = BorderStroke(
                                             1.dp,
-                                            if (isOpen) Color(0xFF22D3EE) else Color(0xFF334155)
+                                            if (isOpen) zc.accent.copy(alpha = 0.55f) else zc.glassBorder
                                         ),
                                         modifier = Modifier
                                             .weight(1f)
@@ -246,20 +247,21 @@ fun ActivityPickerDialog(
                                                 if (isOpen) {
                                                     Surface(
                                                         shape = RoundedCornerShape(999.dp),
-                                                        color = Color(0xFF22D3EE).copy(alpha = 0.2f)
+                                                        color = zc.accentSoft
                                                     ) {
                                                         Text(
                                                             "Đang mở",
                                                             fontSize = 10.sp,
-                                                            color = Color(0xFF22D3EE),
+                                                            color = zc.accentText,
+                                                            fontWeight = FontWeight.SemiBold,
                                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                         )
                                                     }
                                                 }
                                             }
                                             Spacer(Modifier.height(6.dp))
-                                            Text(item.name, fontWeight = FontWeight.Bold, color = Color.White, fontSize = 13.sp)
-                                            Text(item.desc, color = Color(0xFF94A3B8), fontSize = 11.sp, maxLines = 2, lineHeight = 14.sp)
+                                            Text(item.name, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp)
+                                            Text(item.desc, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 2, lineHeight = 14.sp)
                                         }
                                     }
                                 }
@@ -279,11 +281,12 @@ fun ActivityLeaderboardDialog(
     data: ActivityLeaderboardResult?,
     onDismiss: () -> Unit
 ) {
+    val zc = com.zager.app.ui.theme.LocalZagerColors.current
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = Color(0xFF0F172A),
-            border = BorderStroke(1.dp, Color(0xFF6366F1).copy(alpha = 0.4f)),
+            shape = RoundedCornerShape(24.dp),
+            color = zc.glassSurfaceStrong,
+            border = BorderStroke(1.dp, zc.glassBorderStrong),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(18.dp)
@@ -298,16 +301,16 @@ fun ActivityLeaderboardDialog(
                     Text(
                         "🏆 Bảng xếp hạng (${data?.totalGames ?: 0} ván)",
                         fontWeight = FontWeight.Bold,
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onSurface,
                         fontSize = 16.sp
                     )
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Đóng", tint = Color(0xFF94A3B8))
+                        Icon(Icons.Rounded.Close, contentDescription = "Đóng", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 if (loading) {
                     Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = Color(0xFF22D3EE))
+                        CircularProgressIndicator(color = zc.accentText)
                     }
                 } else {
                     Column(
@@ -318,7 +321,7 @@ fun ActivityLeaderboardDialog(
                         if (players.isEmpty()) {
                             Text(
                                 "Chưa có ván chơi nào được ghi nhận trong phòng này.",
-                                color = Color(0xFF94A3B8),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = 13.sp,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.fillMaxWidth().padding(18.dp)
@@ -327,7 +330,8 @@ fun ActivityLeaderboardDialog(
                             players.forEachIndexed { idx, p ->
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
-                                    color = Color(0xFF1E293B),
+                                    color = zc.glassSurfaceAlt,
+                                    border = BorderStroke(1.dp, zc.glassBorder),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
@@ -338,11 +342,11 @@ fun ActivityLeaderboardDialog(
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(
                                                 "#${idx + 1}",
-                                                color = if (idx == 0) Color(0xFFFBBF24) else Color(0xFF94A3B8),
+                                                color = if (idx == 0) zc.warning else MaterialTheme.colorScheme.onSurfaceVariant,
                                                 fontWeight = FontWeight.Bold,
                                                 modifier = Modifier.width(28.dp)
                                             )
-                                            Text(p.displayName, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                            Text(p.displayName, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                                             if (p.currentStreak >= 2) {
                                                 Spacer(Modifier.width(6.dp))
                                                 Text("🔥${p.currentStreak}", fontSize = 12.sp, color = Color(0xFFFB923C))
@@ -350,7 +354,7 @@ fun ActivityLeaderboardDialog(
                                         }
                                         Text(
                                             "${p.wins}W · ${p.games} ván · ${p.points}đ",
-                                            color = Color(0xFF22D3EE),
+                                            color = zc.accentText,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
@@ -361,16 +365,17 @@ fun ActivityLeaderboardDialog(
                         val recent = data?.recent.orEmpty()
                         if (recent.isNotEmpty()) {
                             Spacer(Modifier.height(6.dp))
-                            Text("Lịch sử gần đây", color = Color(0xFFCBD5E1), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text("Lịch sử gần đây", color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             recent.forEach { r ->
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = Color(0xFF0B1120),
+                                    color = zc.glassSurface,
+                                    border = BorderStroke(1.dp, zc.glassBorder),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
                                         "${metaFor(r.activity).icon} ${r.summary}",
-                                        color = Color(0xFFE2E8F0),
+                                        color = MaterialTheme.colorScheme.onSurface,
                                         fontSize = 12.sp,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                                     )
@@ -507,10 +512,11 @@ fun ActivityDockBanner(
             "wheel" -> room.optString("winnerLabel").takeIf { it.isNotBlank() }?.let { "Chọn: $it" } ?: room.optString("title")
             else -> "Đang diễn ra"
         }
+        val zc = com.zager.app.ui.theme.LocalZagerColors.current
         Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = Color(0xFF0F172A),
-            border = BorderStroke(1.dp, Color(0xFF22D3EE).copy(alpha = 0.4f)),
+            shape = RoundedCornerShape(16.dp),
+            color = zc.glassSurfaceStrong,
+            border = BorderStroke(1.dp, zc.accent.copy(alpha = 0.40f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 4.dp)
@@ -524,7 +530,7 @@ fun ActivityDockBanner(
                 Text(meta.icon, fontSize = 16.sp)
                 Text(
                     "${meta.name} · $statusText",
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onSurface,
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -532,24 +538,25 @@ fun ActivityDockBanner(
                 )
                 if (visibleRooms.size > 1) {
                     TextButton(onClick = onOpenPicker, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                        Text("${visibleRooms.size} phòng", fontSize = 11.sp)
+                        Text("${visibleRooms.size} phòng", fontSize = 11.sp, color = zc.accentText)
                     }
                 }
                 IconButton(onClick = { onSetMinimized(false) }, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Rounded.ExpandMore, contentDescription = "Mở", tint = Color(0xFF22D3EE))
+                    Icon(Icons.Rounded.ExpandMore, contentDescription = "Mở", tint = zc.accentText)
                 }
                 IconButton(onClick = { onAction(actId, "close", JSONObject()) }, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Đóng", tint = Color(0xFFFDA4AF))
+                    Icon(Icons.Rounded.Close, contentDescription = "Đóng", tint = zc.danger)
                 }
             }
         }
         return
     }
 
+    val zc = com.zager.app.ui.theme.LocalZagerColors.current
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = Color(0xFF0B1120),
-        border = BorderStroke(1.dp, Color(0xFF6366F1).copy(alpha = 0.48f)),
+        shape = RoundedCornerShape(20.dp),
+        color = zc.glassSurfaceStrong,
+        border = BorderStroke(1.dp, zc.glassBorderStrong),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 4.dp)
@@ -559,30 +566,30 @@ fun ActivityDockBanner(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF1E293B))
+                    .background(zc.glassSurfaceAlt)
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(meta.icon, fontSize = 17.sp)
                 Spacer(Modifier.width(6.dp))
-                Text(meta.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                Text(meta.name, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.weight(1f))
                 if (visibleRooms.size > 1) {
                     TextButton(onClick = {
                         val list = visibleRooms.keys.toList()
                         val next = list[(list.indexOf(actId) + 1) % list.size]
                         onSelectActivity(next)
                     }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                        Text("Chuyển (${visibleRooms.size})", fontSize = 11.sp, color = Color(0xFF22D3EE))
+                        Text("Chuyển (${visibleRooms.size})", fontSize = 11.sp, color = zc.accentText)
                     }
                 }
                 IconButton(onClick = onOpenLeaderboard, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Rounded.EmojiEvents, contentDescription = "BXH", tint = Color(0xFFFBBF24), modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.EmojiEvents, contentDescription = "BXH", tint = zc.warning, modifier = Modifier.size(18.dp))
                 }
                 IconButton(onClick = { onSetMinimized(true) }, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Rounded.ExpandLess, contentDescription = "Thu gọn", tint = Color(0xFFCBD5E1))
+                    Icon(Icons.Rounded.ExpandLess, contentDescription = "Thu gọn", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 IconButton(onClick = { onAction(actId, "close", JSONObject()) }, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Đóng", tint = Color(0xFFFDA4AF))
+                    Icon(Icons.Rounded.Close, contentDescription = "Đóng", tint = zc.danger)
                 }
             }
 
@@ -649,6 +656,7 @@ private fun WhiteboardPanel(
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val zc = com.zager.app.ui.theme.LocalZagerColors.current
     var selectedColor by remember { mutableStateOf("#22d3ee") }
     var eraser by remember { mutableStateOf(false) }
     var brushWidth by remember { mutableFloatStateOf(5f) }
@@ -684,7 +692,7 @@ private fun WhiteboardPanel(
                 Text("Hoàn tác", fontSize = 11.sp)
             }
             OutlinedButton(onClick = onClear, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), modifier = Modifier.height(30.dp)) {
-                Text("Xóa", fontSize = 11.sp, color = Color(0xFFFDA4AF))
+                Text("Xóa", fontSize = 11.sp, color = zc.danger)
             }
             if (allowExport) {
                 Button(
@@ -699,9 +707,9 @@ private fun WhiteboardPanel(
                     },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                     modifier = Modifier.height(30.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF06B6D4))
+                    colors = ButtonDefaults.buttonColors(containerColor = zc.accent)
                 ) {
-                    Text("Gửi ảnh", fontSize = 11.sp, color = Color(0xFF071014), fontWeight = FontWeight.Bold)
+                    Text("Gửi ảnh", fontSize = 11.sp, color = zc.onAccent, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -713,7 +721,7 @@ private fun WhiteboardPanel(
             .aspectRatio(16f / 10f)
             .clip(RoundedCornerShape(12.dp))
             .background(Color(0xFF0F172A))
-            .border(1.dp, Color(0xFF334155), RoundedCornerShape(12.dp))
+            .border(1.dp, zc.glassBorderStrong, RoundedCornerShape(12.dp))
     ) {
         Canvas(
             modifier = Modifier
@@ -835,6 +843,7 @@ private fun WatchPartyPanel(
 ) {
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
+    val zc = com.zager.app.ui.theme.LocalZagerColors.current
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var results by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
@@ -931,13 +940,13 @@ private fun WatchPartyPanel(
     if (results.isNotEmpty()) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             results.take(5).forEach { tr ->
-                Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFF1E293B), modifier = Modifier.fillMaxWidth()) {
+                Surface(shape = RoundedCornerShape(10.dp), color = zc.glassSurfaceAlt, modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(tr.title, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text(tr.title, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         TextButton(onClick = {
                             val v = JSONObject().put("youtubeId", tr.youtubeId.ifBlank { tr.id }).put("title", tr.title).put("artist", tr.artist).put("durationSec", tr.durationSec)
                             onAction("load", JSONObject().put("video", v))
@@ -1000,19 +1009,19 @@ private fun WatchPartyPanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text(videoTitle, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            Surface(shape = RoundedCornerShape(999.dp), color = Color(0xFF1E293B)) {
-                Text("👁 ${viewersArr.length().coerceAtLeast(1)}", color = Color(0xFFE2E8F0), fontSize = 11.sp, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
+            Text(videoTitle, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Surface(shape = RoundedCornerShape(999.dp), color = zc.glassSurfaceAlt) {
+                Text("👁 ${viewersArr.length().coerceAtLeast(1)}", color = MaterialTheme.colorScheme.onSurface, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
             }
         }
         if (lastActionLabel.isNotBlank()) {
-            Text(lastActionLabel, color = Color(0xFF67E8F9), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(lastActionLabel, color = zc.accentText, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
 
         val maxDurSec = (localDurMs / 1000L).coerceAtLeast(1L).toFloat()
         val displayPosMs = if (scrubbing) (scrubValue * 1000f).toLong() else localPosMs
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(fmtWatchMs(displayPosMs), color = Color(0xFFCBD5E1), fontSize = 11.sp)
+            Text(fmtWatchMs(displayPosMs), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
             Slider(
                 value = (displayPosMs / 1000f).coerceIn(0f, maxDurSec),
                 onValueChange = {
@@ -1032,10 +1041,10 @@ private fun WatchPartyPanel(
                 },
                 valueRange = 0f..maxDurSec,
                 enabled = canCtl && localDurMs > 0L,
-                colors = SliderDefaults.colors(thumbColor = Color(0xFF22D3EE), activeTrackColor = Color(0xFF22D3EE)),
+                colors = SliderDefaults.colors(thumbColor = zc.accent, activeTrackColor = zc.accent),
                 modifier = Modifier.weight(1f).height(26.dp)
             )
-            Text(fmtWatchMs(localDurMs), color = Color(0xFF94A3B8), fontSize = 11.sp)
+            Text(fmtWatchMs(localDurMs), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
         }
 
         Row(
@@ -1054,8 +1063,8 @@ private fun WatchPartyPanel(
                     onClick = { onAction(if (isPlaying) "pause" else "play", JSONObject().put("positionMs", localPosMs)) },
                     contentPadding = PaddingValues(horizontal = 10.dp),
                     modifier = Modifier.height(30.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF06B6D4))
-                ) { Text(if (isPlaying) "⏸ Dừng" else "▶ Phát", fontSize = 11.sp, color = Color(0xFF071014), fontWeight = FontWeight.Bold) }
+                    colors = ButtonDefaults.buttonColors(containerColor = zc.accent)
+                ) { Text(if (isPlaying) "⏸ Dừng" else "▶ Phát", fontSize = 11.sp, color = zc.onAccent, fontWeight = FontWeight.Bold) }
                 OutlinedButton(onClick = {
                     val target = localPosMs + 10_000L
                     localPosMs = target
@@ -1092,18 +1101,24 @@ private fun WatchPartyPanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Text("Tốc độ:", color = Color(0xFF94A3B8), fontSize = 11.sp)
+            Text("Tốc độ:", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
             WATCH_SPEEDS.forEach { spd ->
                 val active = abs(playbackRate - spd) < 0.01
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = if (active) Color(0xFF0E7490) else Color(0xFF1E293B),
-                    border = BorderStroke(1.dp, if (active) Color(0xFF22D3EE) else Color(0xFF334155)),
+                    color = if (active) zc.accentSoft else zc.glassSurfaceAlt,
+                    border = BorderStroke(1.dp, if (active) zc.accent else zc.glassBorder),
                     modifier = Modifier.clickable(enabled = canCtl) {
                         onAction("set_rate", JSONObject().put("playbackRate", spd).put("positionMs", localPosMs))
                     }
                 ) {
-                    Text("${if (spd == 1.0) "1" else if (spd == 2.0) "2" else spd}x", color = Color.White, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+                    Text(
+                        "${if (spd == 1.0) "1" else if (spd == 2.0) "2" else spd}x",
+                        color = if (active) zc.accentText else MaterialTheme.colorScheme.onSurface,
+                        fontSize = 11.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
                 }
             }
         }
@@ -1112,7 +1127,7 @@ private fun WatchPartyPanel(
             WATCH_REACT_EMOJIS.forEach { em ->
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = Color(0xFF1E293B),
+                    color = zc.glassSurfaceAlt,
                     modifier = Modifier.clickable {
                         onLocalReact(em)
                         onAction("react", JSONObject().put("emoji", em))
@@ -1124,22 +1139,22 @@ private fun WatchPartyPanel(
         if (queueArr.length() > 0) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Hàng đợi (${queueArr.length()})", color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("Hàng đợi (${queueArr.length()})", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     if (canCtl) {
                         TextButton(onClick = { onAction("queue_clear", JSONObject()) }, contentPadding = PaddingValues(horizontal = 6.dp), modifier = Modifier.height(24.dp)) {
-                            Text("Dọn", fontSize = 11.sp, color = Color(0xFFFDA4AF))
+                            Text("Dọn", fontSize = 11.sp, color = zc.danger)
                         }
                     }
                 }
                 for (i in 0 until queueArr.length()) {
                     val qv = queueArr.optJSONObject(i) ?: continue
                     val qid = qv.optString("youtubeId")
-                    Surface(shape = RoundedCornerShape(8.dp), color = Color(0xFF1E293B), modifier = Modifier.fillMaxWidth()) {
+                    Surface(shape = RoundedCornerShape(8.dp), color = zc.glassSurfaceAlt, modifier = Modifier.fillMaxWidth()) {
                         Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(qv.optString("title"), color = Color(0xFFE2E8F0), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Text(qv.optString("title"), color = MaterialTheme.colorScheme.onSurface, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                             if (canCtl) {
                                 TextButton(onClick = { onAction("queue_play_now", JSONObject().put("youtubeId", qid)) }, contentPadding = PaddingValues(horizontal = 6.dp), modifier = Modifier.height(24.dp)) { Text("Phát", fontSize = 10.sp) }
-                                TextButton(onClick = { onAction("queue_remove", JSONObject().put("youtubeId", qid)) }, contentPadding = PaddingValues(horizontal = 4.dp), modifier = Modifier.height(24.dp)) { Text("✕", fontSize = 10.sp, color = Color(0xFFFDA4AF)) }
+                                TextButton(onClick = { onAction("queue_remove", JSONObject().put("youtubeId", qid)) }, contentPadding = PaddingValues(horizontal = 4.dp), modifier = Modifier.height(24.dp)) { Text("✕", fontSize = 10.sp, color = zc.danger) }
                             }
                         }
                     }
@@ -1149,7 +1164,7 @@ private fun WatchPartyPanel(
     } else {
         Text(
             "Dán link YouTube hoặc tìm kiếm để bắt đầu rạp phim đồng bộ 2 chiều!",
-            color = Color(0xFF94A3B8),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 12.sp,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
@@ -1163,6 +1178,7 @@ private fun CaroPanel(
     currentUserId: String,
     onAction: (String, JSONObject) -> Unit
 ) {
+    val zc = com.zager.app.ui.theme.LocalZagerColors.current
     val size = room.optInt("size", 15)
     val boardArr = room.optJSONArray("board") ?: JSONArray()
     val status = room.optString("status", "waiting")
@@ -1196,7 +1212,7 @@ private fun CaroPanel(
                 "finished" -> if (winnerId.isNotBlank() && winnerId != "null") "🏆 $winnerName thắng!" else "🤝 Hòa!"
                 else -> "Lượt $turn (${if (turn == "X") playerXName else playerOName})${if (myMark == turn) " · Bạn!" else ""}"
             },
-            color = if (status == "finished") Color(0xFFFBBF24) else Color.White,
+            color = if (status == "finished") zc.warning else MaterialTheme.colorScheme.onSurface,
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f)
@@ -1207,7 +1223,7 @@ private fun CaroPanel(
             }
         } else if (status == "playing" && myMark.isNotEmpty()) {
             OutlinedButton(onClick = { onAction("resign", JSONObject()) }, contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.height(30.dp)) {
-                Text("Xin thua", fontSize = 11.sp, color = Color(0xFFFDA4AF))
+                Text("Xin thua", fontSize = 11.sp, color = zc.danger)
             }
         } else if (status == "finished") {
             Button(onClick = { onAction("start", JSONObject().put("rematch", true)) }, contentPadding = PaddingValues(horizontal = 10.dp), modifier = Modifier.height(30.dp)) {
@@ -1222,7 +1238,7 @@ private fun CaroPanel(
             .fillMaxWidth()
             .height(270.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF0F172A))
+            .background(zc.glassSurface)
             .horizontalScroll(rememberScrollState())
             .verticalScroll(rememberScrollState())
             .padding(4.dp)
@@ -1239,9 +1255,9 @@ private fun CaroPanel(
                                 .size(cellSize)
                                 .background(
                                     when {
-                                        isWin -> Color(0xFFFBBF24).copy(alpha = 0.35f)
-                                        isLast -> Color(0xFF22D3EE).copy(alpha = 0.22f)
-                                        else -> Color(0xFF1E293B)
+                                        isWin -> zc.warning.copy(alpha = 0.32f)
+                                        isLast -> zc.accent.copy(alpha = 0.22f)
+                                        else -> zc.glassSurfaceAlt
                                     }
                                 )
                                 .clickable {
@@ -1251,8 +1267,8 @@ private fun CaroPanel(
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            if (v == 1) Text("X", color = Color(0xFF22D3EE), fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
-                            if (v == 2) Text("O", color = Color(0xFFFB7185), fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                            if (v == 1) Text("X", color = zc.accentText, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                            if (v == 2) Text("O", color = zc.danger, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
                         }
                     }
                 }
@@ -1469,7 +1485,7 @@ private fun WatchPartyWebPlayer(
                 modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)),
                 contentAlignment = Alignment.Center
             ) {
-                CircularProgressIndicator(color = Color(0xFF22D3EE), modifier = Modifier.size(30.dp))
+                CircularProgressIndicator(color = com.zager.app.ui.theme.LocalZagerColors.current.accent, modifier = Modifier.size(30.dp))
             }
         }
 
@@ -1561,6 +1577,7 @@ private fun WatchPartyWebPlayer(
 
 @Composable
 private fun CountdownBar(deadlineMs: Long, totalMs: Long, onTimeout: () -> Unit) {
+    val zc = com.zager.app.ui.theme.LocalZagerColors.current
     val clockOffset by ActivitySessionStore.serverClockOffsetMs.collectAsState()
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis() + clockOffset) }
     var fired by remember(deadlineMs) { mutableStateOf(false) }
@@ -1583,10 +1600,10 @@ private fun CountdownBar(deadlineMs: Long, totalMs: Long, onTimeout: () -> Unit)
         LinearProgressIndicator(
             progress = { frac },
             modifier = Modifier.weight(1f).height(6.dp).clip(RoundedCornerShape(999.dp)),
-            color = if (frac < 0.3f) Color(0xFFF43F5E) else Color(0xFF22D3EE),
-            trackColor = Color(0xFF334155)
+            color = if (frac < 0.3f) zc.danger else zc.accent,
+            trackColor = zc.glassBorderStrong
         )
-        Text("${((rem + 999L) / 1000L)}s", color = Color(0xFFE2E8F0), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Text("${((rem + 999L) / 1000L)}s", color = MaterialTheme.colorScheme.onSurface, fontSize = 11.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -1596,6 +1613,7 @@ private fun SpinWheelPanel(
     presets: List<ActivityWheelPreset>,
     onAction: (String, JSONObject) -> Unit
 ) {
+    val zc = com.zager.app.ui.theme.LocalZagerColors.current
     val optsArr = room.optJSONArray("options") ?: JSONArray()
     val options = remember(room) { (0 until optsArr.length()).map { optsArr.optString(it) }.filter { it.isNotBlank() } }
     val spinId = room.optInt("spinId", 0)
@@ -1655,28 +1673,28 @@ private fun SpinWheelPanel(
                     }
                     drawContext.canvas.nativeCanvas.drawText(options.getOrElse(i) { "" }.take(10), tx, ty + 8f, p)
                 }
-                drawCircle(Color(0xFF0F172A), radius = 20.dp.toPx(), center = center)
-                drawCircle(Color(0xFF22D3EE), radius = 20.dp.toPx(), center = center, style = Stroke(width = 3.dp.toPx()))
+                drawCircle(zc.glassSurfaceStrong, radius = 20.dp.toPx(), center = center)
+                drawCircle(zc.accent, radius = 20.dp.toPx(), center = center, style = Stroke(width = 3.dp.toPx()))
             }
         }
-        Text("▼", color = Color(0xFFFBBF24), fontSize = 20.sp, fontWeight = FontWeight.Black)
+        Text("▼", color = zc.warning, fontSize = 20.sp, fontWeight = FontWeight.Black)
     }
 
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-        Button(onClick = { onAction("spin", JSONObject().put("postResult", true)) }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF06B6D4))) {
-            Text("🎯 QUAY NGAY!", color = Color(0xFF071014), fontWeight = FontWeight.Bold)
+        Button(onClick = { onAction("spin", JSONObject().put("postResult", true)) }, colors = ButtonDefaults.buttonColors(containerColor = zc.accent)) {
+            Text("🎯 QUAY NGAY!", color = zc.onAccent, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.width(8.dp))
         OutlinedButton(onClick = { editText = options.joinToString(", "); editOpen = true }) { Text("Sửa") }
     }
     if (winnerLabel.isNotBlank()) {
-        Text("Kết quả: $winnerLabel", color = Color(0xFFFBBF24), fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+        Text("Kết quả: $winnerLabel", color = zc.warning, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
     }
     if (editOpen) {
         Dialog(onDismissRequest = { editOpen = false }) {
-            Surface(shape = RoundedCornerShape(18.dp), color = Color(0xFF0F172A)) {
+            Surface(shape = RoundedCornerShape(18.dp), color = zc.glassSurfaceStrong) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Nhập lựa chọn (cách nhau bởi dấu phẩy)", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Nhập lựa chọn (cách nhau bởi dấu phẩy)", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
                     OutlinedTextField(value = editText, onValueChange = { editText = it }, maxLines = 4, modifier = Modifier.fillMaxWidth())
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(onClick = { editOpen = false }) { Text("Hủy") }
@@ -1700,6 +1718,7 @@ private fun TriviaPanel(
     categories: List<String>,
     onAction: (String, JSONObject) -> Unit
 ) {
+    val zc = com.zager.app.ui.theme.LocalZagerColors.current
     val status = room.optString("status", "question")
     val qObj = room.optJSONObject("question")
     val answersObj = room.optJSONObject("answers") ?: JSONObject()
@@ -1717,12 +1736,12 @@ private fun TriviaPanel(
     val totalPlayers = playersArr.length().coerceAtLeast(1)
 
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        Text("${qObj?.optString("cat") ?: room.optString("category")} · Câu ${(curIdx + 1).coerceAtMost(totalQ)}/$totalQ", color = Color(0xFF94A3B8), fontSize = 11.sp)
+        Text("${qObj?.optString("cat") ?: room.optString("category")} · Câu ${(curIdx + 1).coerceAtMost(totalQ)}/$totalQ", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for (i in 0 until playersArr.length()) {
                 val p = playersArr.optJSONObject(i) ?: continue
                 val uid = p.optString("userId")
-                Text("${p.optString("displayName")}: ${scoresObj.optInt(uid, 0)}", color = Color(0xFF22D3EE), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text("${p.optString("displayName")}: ${scoresObj.optInt(uid, 0)}", color = zc.accentText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -1731,7 +1750,7 @@ private fun TriviaPanel(
     }
     if (status == "finished") {
         Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("🏆 ${room.optString("winnerName")}", color = Color(0xFFFBBF24), fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+            Text("🏆 ${room.optString("winnerName")}", color = zc.warning, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 categories.forEach { cat ->
                     OutlinedButton(
@@ -1743,7 +1762,7 @@ private fun TriviaPanel(
             }
         }
     } else if (qObj != null) {
-        Text(qObj.optString("q"), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        Text(qObj.optString("q"), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold, fontSize = 14.sp)
         val opts = qObj.optJSONArray("options") ?: JSONArray()
         val correctAns = qObj.optInt("answer", -1)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1751,16 +1770,16 @@ private fun TriviaPanel(
                 val isPicked = i == effectivePick
                 val isCorrect = i == correctAns
                 val bg = when {
-                    status == "reveal" && isCorrect -> Color(0xFF16A34A).copy(alpha = 0.38f)
-                    status == "reveal" && isPicked -> Color(0xFFE11D48).copy(alpha = 0.38f)
-                    isPicked -> Color(0xFF0E7490).copy(alpha = 0.55f)
-                    else -> Color(0xFF1E293B)
+                    status == "reveal" && isCorrect -> zc.online.copy(alpha = 0.24f)
+                    status == "reveal" && isPicked -> zc.danger.copy(alpha = 0.24f)
+                    isPicked -> zc.accentSoft
+                    else -> zc.glassSurfaceAlt
                 }
                 val brd = when {
-                    status == "reveal" && isCorrect -> Color(0xFF22C55E)
-                    status == "reveal" && isPicked -> Color(0xFFF43F5E)
-                    isPicked -> Color(0xFF22D3EE)
-                    else -> Color(0xFF334155)
+                    status == "reveal" && isCorrect -> zc.online
+                    status == "reveal" && isPicked -> zc.danger
+                    isPicked -> zc.accent
+                    else -> zc.glassBorder
                 }
                 val badge = when {
                     status == "reveal" && isCorrect -> "✓"
@@ -1787,7 +1806,7 @@ private fun TriviaPanel(
                     ) {
                         Text(
                             "${"ABCD"[i]}. ${opts.optString(i)}",
-                            color = Color.White,
+                            color = MaterialTheme.colorScheme.onSurface,
                             fontSize = 13.sp,
                             fontWeight = if (isPicked) FontWeight.Bold else FontWeight.Normal,
                             modifier = Modifier.weight(1f)
@@ -1797,9 +1816,9 @@ private fun TriviaPanel(
                             Text(
                                 badge,
                                 color = when {
-                                    status == "reveal" && isCorrect -> Color(0xFF4ADE80)
-                                    status == "reveal" && isPicked -> Color(0xFFFDA4AF)
-                                    else -> Color(0xFF22D3EE)
+                                    status == "reveal" && isCorrect -> zc.online
+                                    status == "reveal" && isPicked -> zc.danger
+                                    else -> zc.accentText
                                 },
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
@@ -1816,7 +1835,7 @@ private fun TriviaPanel(
                 } else {
                     "✓ Đã ghi nhận câu trả lời — đang chờ đối thủ ($answeredCount/$totalPlayers)..."
                 },
-                color = Color(0xFF22D3EE),
+                color = zc.accentText,
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
@@ -1831,7 +1850,7 @@ private fun TriviaPanel(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     resultMsg,
-                    color = if (effectivePick == correctAns && correctAns >= 0) Color(0xFF4ADE80) else Color(0xFFFBBF24),
+                    color = if (effectivePick == correctAns && correctAns >= 0) zc.online else zc.warning,
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp
                 )

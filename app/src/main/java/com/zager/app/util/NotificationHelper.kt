@@ -405,7 +405,7 @@ object NotificationHelper {
         }
     }
 
-    /** Quieter non-bubble notification for likes, comments, friend requests, and note/story reactions. */
+    /** Quieter non-bubble notification for likes, comments, friend requests, and note reactions. */
     fun showActivityNotification(
         context: Context,
         title: String,

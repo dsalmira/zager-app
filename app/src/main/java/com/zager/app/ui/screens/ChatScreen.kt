@@ -1563,7 +1563,7 @@ fun ChatScreen(
                     Text(
                         text = if (friend.isOnline) "● Đang trực tuyến" else formatLastSeenVi(friend.lastSeenAt),
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (friend.isOnline) Color(0xFF22C55E) else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (friend.isOnline) zc.online else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             },

@@ -32,7 +32,6 @@ sealed interface RealtimeEvent {
     data class Presence(val userId: String, val isOnline: Boolean, val lastSeenAt: Long? = null) : RealtimeEvent
     data class Typing(val userId: String, val isTyping: Boolean, val mode: String = "typing") : RealtimeEvent
     data class PostActivity(val kind: String, val postId: String, val fromUserId: String, val fromName: String, val fromAvatarFileId: String?, val preview: String) : RealtimeEvent
-    data object StoryUpdated : RealtimeEvent
     data object FeedUpdated : RealtimeEvent
     data class MessageStatus(val messageId: String, val status: String) : RealtimeEvent
     data class MessageMutation(val messageId: String, val event: String, val content: String) : RealtimeEvent
@@ -1239,7 +1238,6 @@ class ZagerApiClient {
                                     preview = json.optString("preview")
                                 )
                             )
-                            "story_updated" -> _events.tryEmit(RealtimeEvent.StoryUpdated)
                             "feed_updated" -> _events.tryEmit(RealtimeEvent.FeedUpdated)
                             "call_invite" -> {
                                 _events.tryEmit(
@@ -2310,128 +2308,6 @@ class ZagerApiClient {
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) error("Không xóa được bình luận")
             }
-        }
-    }
-
-    suspend fun getStories(baseUrl: String, token: String): Result<List<StoryItem>> = withContext(Dispatchers.IO) {
-        runCatching {
-            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/stories").header("Authorization", "Bearer $token").get().build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("Không tải được Story")
-                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("stories") ?: org.json.JSONArray()
-                buildList {
-                    for (i in 0 until arr.length()) {
-                        val o = arr.getJSONObject(i)
-                        val vArr = o.optJSONArray("viewers") ?: org.json.JSONArray()
-                        val viewers = buildList {
-                            for (j in 0 until vArr.length()) {
-                                val vo = vArr.getJSONObject(j)
-                                add(
-                                    StoryViewer(
-                                        userId = vo.optString("userId"),
-                                        displayName = vo.optString("displayName", "Người dùng"),
-                                        avatarColor = vo.optLong("avatarColor", 0xFF22D3EE),
-                                        avatarFileId = vo.optString("avatarFileId").takeIf { it.isNotBlank() && it != "null" },
-                                        viewedAt = vo.optLong("viewedAt")
-                                    )
-                                )
-                            }
-                        }
-                        add(
-                            StoryItem(
-                                id = o.optString("id"),
-                                userId = o.optString("userId"),
-                                username = o.optString("username"),
-                                displayName = o.optString("displayName", "Người dùng"),
-                                avatarColor = o.optLong("avatarColor", 0xFF22D3EE),
-                                avatarFileId = o.optString("avatarFileId").takeIf { it.isNotBlank() && it != "null" },
-                                mediaType = o.optString("mediaType", "IMAGE"),
-                                fileId = o.optString("fileId"),
-                                thumbFileId = o.optString("thumbFileId").takeIf { it.isNotBlank() && it != "null" },
-                                caption = o.optString("caption"),
-                                musicTitle = o.optString("musicTitle"),
-                                musicArtist = o.optString("musicArtist"),
-                                musicPreviewUrl = o.optString("musicPreviewUrl"),
-                                musicArtworkUrl = o.optString("musicArtworkUrl"),
-                                createdAt = o.optLong("createdAt"),
-                                expiresAt = o.optLong("expiresAt"),
-                                viewCount = o.optInt("viewCount"),
-                                viewedByMe = o.optBoolean("viewedByMe"),
-                                viewers = viewers,
-                                myReaction = o.optString("myReaction").takeIf { it.isNotBlank() && it != "null" },
-                                reactions = parseReactions(o.optJSONArray("reactions"))
-                            )
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    suspend fun reactToStory(
-        baseUrl: String,
-        token: String,
-        storyId: String,
-        emoji: String
-    ): Result<Pair<String?, List<ReactionEntry>>> = withContext(Dispatchers.IO) {
-        runCatching {
-            val body = JSONObject().put("emoji", emoji).toString()
-            val req = Request.Builder()
-                .url("${normalizeBaseUrl(baseUrl)}/api/stories/$storyId/react")
-                .header("Authorization", "Bearer $token")
-                .post(body.toRequestBody(jsonMediaType))
-                .build()
-            client.newCall(req).execute().use { resp ->
-                val json = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrDefault(JSONObject())
-                if (!resp.isSuccessful) error(json.optString("error", "Không thể thả cảm xúc"))
-                val myR = json.optString("myReaction").takeIf { it.isNotBlank() && it != "null" }
-                myR to parseReactions(json.optJSONArray("reactions"))
-            }
-        }
-    }
-
-    suspend fun createStory(
-        baseUrl: String,
-        token: String,
-        mediaType: String,
-        fileId: String,
-        caption: String = "",
-        thumbFileId: String? = null,
-        musicTitle: String = "",
-        musicArtist: String = "",
-        musicPreviewUrl: String = "",
-        musicArtworkUrl: String = ""
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            val body = JSONObject().apply {
-                put("mediaType", mediaType)
-                put("fileId", fileId)
-                put("caption", caption)
-                if (!thumbFileId.isNullOrBlank()) put("thumbFileId", thumbFileId)
-                if (musicTitle.isNotBlank()) put("musicTitle", musicTitle)
-                if (musicArtist.isNotBlank()) put("musicArtist", musicArtist)
-                if (musicPreviewUrl.isNotBlank()) put("musicPreviewUrl", musicPreviewUrl)
-                if (musicArtworkUrl.isNotBlank()) put("musicArtworkUrl", musicArtworkUrl)
-            }.toString()
-            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/stories").header("Authorization", "Bearer $token").post(body.toRequestBody(jsonMediaType)).build()
-            client.newCall(req).execute().use { resp -> if (!resp.isSuccessful) error("Không đăng được Story") }
-        }
-    }
-
-    suspend fun markStoryViewed(baseUrl: String, token: String, storyId: String): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
-            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/stories/$storyId/view").header("Authorization", "Bearer $token").post("{}".toRequestBody(jsonMediaType)).build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("Lỗi")
-                JSONObject(resp.body?.string().orEmpty()).optInt("viewCount")
-            }
-        }
-    }
-
-    suspend fun deleteStory(baseUrl: String, token: String, storyId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/stories/$storyId/delete").header("Authorization", "Bearer $token").post("{}".toRequestBody(jsonMediaType)).build()
-            client.newCall(req).execute().use { resp -> if (!resp.isSuccessful) error("Không xóa được Story") }
         }
     }
 

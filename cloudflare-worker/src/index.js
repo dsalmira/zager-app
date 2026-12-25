@@ -747,7 +747,6 @@ export class ZagerHub extends DurableObject {
     this.nextScheduledAt = null;
     this.lastPresenceWrite = new Map();
     this.lastNotesCleanupAt = 0;
-    this.lastStoriesCleanupAt = 0;
     this.schemaReady = false;
     try {
       this.initSchema();
@@ -1230,8 +1229,6 @@ export class ZagerHub extends DurableObject {
         const used =
           this.sql.exec("SELECT 1 FROM profile_posts WHERE file_id = ? LIMIT 1", fid).toArray().length > 0 ||
           this.sql.exec("SELECT 1 FROM profile_posts WHERE thumb_file_id = ? LIMIT 1", fid).toArray().length > 0 ||
-          this.sql.exec("SELECT 1 FROM stories WHERE file_id = ? LIMIT 1", fid).toArray().length > 0 ||
-          this.sql.exec("SELECT 1 FROM stories WHERE thumb_file_id = ? LIMIT 1", fid).toArray().length > 0 ||
           this.sql.exec("SELECT 1 FROM messages WHERE file_id = ? LIMIT 1", fid).toArray().length > 0 ||
           this.sql.exec("SELECT 1 FROM messages WHERE thumb_file_id = ? LIMIT 1", fid).toArray().length > 0 ||
           this.sql.exec("SELECT 1 FROM group_messages WHERE file_id = ? LIMIT 1", fid).toArray().length > 0 ||
@@ -1261,8 +1258,6 @@ export class ZagerHub extends DurableObject {
     else if (this.sql.exec("SELECT 1 FROM user_profiles WHERE cover_file_id = ? LIMIT 1", fileId).toArray().length > 0) allowed = true;
     else if (this.sql.exec("SELECT 1 FROM profile_posts WHERE file_id = ? LIMIT 1", fileId).toArray().length > 0) allowed = true;
     else if (this.sql.exec("SELECT 1 FROM profile_posts WHERE thumb_file_id = ? LIMIT 1", fileId).toArray().length > 0) allowed = true;
-    else if (this.sql.exec("SELECT 1 FROM stories WHERE file_id = ? LIMIT 1", fileId).toArray().length > 0) allowed = true;
-    else if (this.sql.exec("SELECT 1 FROM stories WHERE thumb_file_id = ? LIMIT 1", fileId).toArray().length > 0) allowed = true;
     else if (this.sql.exec("SELECT 1 FROM user_stickers WHERE file_id = ? LIMIT 1", fileId).toArray().length > 0) allowed = true;
     else if (
       this.sql.exec(
@@ -1384,7 +1379,7 @@ export class ZagerHub extends DurableObject {
     try {
       const sv = this.sql.exec("SELECT value FROM server_config WHERE key = 'schema_version'").toArray()[0]?.value;
       ver = Number(sv || 0) || 0;
-      if (ver >= 13) {
+      if (ver >= 14) {
         this.schemaReady = true;
         return;
       }
@@ -1687,22 +1682,6 @@ export class ZagerHub extends DurableObject {
         ip TEXT,
         created_at INTEGER NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS stories (
-        id TEXT PRIMARY KEY,
-        user_id TEXT NOT NULL,
-        media_type TEXT NOT NULL,
-        file_id TEXT NOT NULL,
-        thumb_file_id TEXT,
-        caption TEXT NOT NULL DEFAULT '',
-        created_at INTEGER NOT NULL,
-        expires_at INTEGER NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS story_views (
-        story_id TEXT NOT NULL,
-        viewer_id TEXT NOT NULL,
-        viewed_at INTEGER NOT NULL,
-        PRIMARY KEY (story_id, viewer_id)
-      );
       CREATE TABLE IF NOT EXISTS friend_requests (
         id TEXT PRIMARY KEY,
         from_user_id TEXT NOT NULL,
@@ -1728,13 +1707,6 @@ export class ZagerHub extends DurableObject {
         created_at INTEGER NOT NULL,
         PRIMARY KEY (note_user_id, reactor_id)
       );
-      CREATE TABLE IF NOT EXISTS story_reactions (
-        story_id TEXT NOT NULL,
-        reactor_id TEXT NOT NULL,
-        emoji TEXT NOT NULL,
-        created_at INTEGER NOT NULL,
-        PRIMARY KEY (story_id, reactor_id)
-      );
     `);
     for (const migration of [
       "ALTER TABLE chat_preferences ADD COLUMN accent_color INTEGER",
@@ -1755,10 +1727,6 @@ export class ZagerHub extends DurableObject {
       "ALTER TABLE profile_posts ADD COLUMN thumb_file_id TEXT",
       "ALTER TABLE messages ADD COLUMN thumb_file_id TEXT",
       "ALTER TABLE group_messages ADD COLUMN thumb_file_id TEXT",
-      "ALTER TABLE stories ADD COLUMN music_title TEXT NOT NULL DEFAULT ''",
-      "ALTER TABLE stories ADD COLUMN music_artist TEXT NOT NULL DEFAULT ''",
-      "ALTER TABLE stories ADD COLUMN music_preview_url TEXT NOT NULL DEFAULT ''",
-      "ALTER TABLE stories ADD COLUMN music_artwork_url TEXT NOT NULL DEFAULT ''",
       "DROP TABLE IF EXISTS saved_messages",
       "UPDATE chat_preferences SET notification_sound = 'default' WHERE notification_sound LIKE 'content://settings/system/notification_s%' AND length(notification_sound) < 44"
     ]) {
@@ -1773,9 +1741,6 @@ export class ZagerHub extends DurableObject {
       "CREATE INDEX IF NOT EXISTS idx_posts_time ON profile_posts(created_at DESC)",
       "CREATE INDEX IF NOT EXISTS idx_post_likes_post ON profile_post_likes(post_id)",
       "CREATE INDEX IF NOT EXISTS idx_post_comments_post ON profile_post_comments(post_id, created_at)",
-      "CREATE INDEX IF NOT EXISTS idx_stories_file ON stories(file_id)",
-      "CREATE INDEX IF NOT EXISTS idx_stories_thumb ON stories(thumb_file_id)",
-      "CREATE INDEX IF NOT EXISTS idx_stories_expires ON stories(expires_at)",
       "CREATE INDEX IF NOT EXISTS idx_stickers_file ON user_stickers(file_id)",
       "CREATE INDEX IF NOT EXISTS idx_groups_avatar ON groups(avatar_file_id)",
       "CREATE INDEX IF NOT EXISTS idx_msg_file ON messages(file_id)",
@@ -1788,8 +1753,7 @@ export class ZagerHub extends DurableObject {
       "CREATE INDEX IF NOT EXISTS idx_fr_pair ON friend_requests(from_user_id, to_user_id)",
       "CREATE INDEX IF NOT EXISTS idx_notif_user_time ON notifications(user_id, created_at DESC)",
       "CREATE INDEX IF NOT EXISTS idx_notif_user_unread ON notifications(user_id, is_read)",
-      "CREATE INDEX IF NOT EXISTS idx_note_react_owner ON note_reactions(note_user_id, created_at DESC)",
-      "CREATE INDEX IF NOT EXISTS idx_story_react_story ON story_reactions(story_id, created_at DESC)"
+      "CREATE INDEX IF NOT EXISTS idx_note_react_owner ON note_reactions(note_user_id, created_at DESC)"
     ]) {
       try { this.sql.exec(idxSql); } catch { /* ignore */ }
     }
@@ -1854,7 +1818,27 @@ export class ZagerHub extends DurableObject {
         );
       `);
     }
-    this.sql.exec("INSERT OR REPLACE INTO server_config (key, value, updated_at) VALUES ('schema_version', '13', ?)", Date.now());
+    if (ver < 14) {
+      let oldStoryFileIds = [];
+      try {
+        const rows = this.sql.exec("SELECT file_id, thumb_file_id FROM stories").toArray();
+        oldStoryFileIds = rows.flatMap((s) => [s.file_id, s.thumb_file_id]).filter(Boolean);
+      } catch { /* table already absent on fresh DB */ }
+      try {
+        this.sql.exec(`
+          DROP TABLE IF EXISTS story_reactions;
+          DROP TABLE IF EXISTS story_views;
+          DROP TABLE IF EXISTS stories;
+        `);
+      } catch { /* ignore */ }
+      try {
+        this.sql.exec("DELETE FROM notifications WHERE type IN ('NEW_STORY', 'STORY_REACTION') OR type LIKE 'STORY_%'");
+      } catch { /* ignore */ }
+      if (oldStoryFileIds.length) {
+        this.cleanupOrphanFiles(oldStoryFileIds);
+      }
+    }
+    this.sql.exec("INSERT OR REPLACE INTO server_config (key, value, updated_at) VALUES ('schema_version', '14', ?)", Date.now());
     this.serverConfigCache = null;
     this.schemaReady = true;
   }
@@ -5143,195 +5127,12 @@ export class ZagerHub extends DurableObject {
       });
     }
 
-    // Stories 24h (v9.0.0)
+    // Stories 24h removed in v14.2 (0 SQLite reads for legacy clients)
     if (pathname === "/api/stories" && request.method === "GET") {
-      const now = Date.now();
-      if (now - this.lastStoriesCleanupAt > 10 * 60 * 1000) {
-        this.lastStoriesCleanupAt = now;
-        const expiredStories = this.sql.exec("SELECT file_id, thumb_file_id FROM stories WHERE expires_at <= ?", now).toArray();
-        if (expiredStories.length) {
-          this.sql.exec("DELETE FROM story_reactions WHERE story_id IN (SELECT id FROM stories WHERE expires_at <= ?)", now);
-          this.sql.exec("DELETE FROM story_views WHERE story_id IN (SELECT id FROM stories WHERE expires_at <= ?)", now);
-          this.sql.exec("DELETE FROM stories WHERE expires_at <= ?", now);
-          this.cleanupOrphanFiles(expiredStories.flatMap((s) => [s.file_id, s.thumb_file_id]));
-        }
-      }
-      const allowed = new Set([user.id, ...this.getFriendIds(user.id)]);
-      const rows = this.sql.exec(
-        "SELECT id, user_id, media_type, file_id, thumb_file_id, caption, music_title, music_artist, music_preview_url, music_artwork_url, created_at, expires_at FROM stories WHERE expires_at > ? ORDER BY created_at DESC LIMIT 120",
-        now
-      ).toArray().filter((r) => allowed.has(r.user_id));
-      const viewsByStory = new Map();
-      const reactsByStory = new Map();
-      if (rows.length > 0) {
-        const sIds = rows.map((r) => r.id);
-        const ph = sIds.map(() => "?").join(",");
-        for (const v of this.sql.exec(`SELECT story_id, viewer_id, viewed_at FROM story_views WHERE story_id IN (${ph}) ORDER BY viewed_at DESC`, ...sIds).toArray()) {
-          let list = viewsByStory.get(v.story_id);
-          if (!list) { list = []; viewsByStory.set(v.story_id, list); }
-          list.push(v);
-        }
-        for (const rx of this.sql.exec(`SELECT story_id, reactor_id, emoji, created_at FROM story_reactions WHERE story_id IN (${ph}) ORDER BY created_at DESC`, ...sIds).toArray()) {
-          let list = reactsByStory.get(rx.story_id);
-          if (!list) { list = []; reactsByStory.set(rx.story_id, list); }
-          list.push(rx);
-        }
-      }
-      const stories = rows.map((r) => {
-        const u = this.getUserById(r.user_id);
-        const views = viewsByStory.get(r.id) || [];
-        const rRows = reactsByStory.get(r.id) || [];
-        const myReaction = rRows.find((x) => x.reactor_id === user.id)?.emoji || null;
-        const reactions = r.user_id === user.id
-          ? rRows.map((x) => {
-              const ru = this.getUserById(x.reactor_id);
-              return {
-                userId: x.reactor_id,
-                displayName: ru?.display_name || "Người dùng",
-                avatarColor: Number(ru?.avatar_color || 0xFF22D3EE),
-                avatarFileId: ru?.avatar_file_id || null,
-                emoji: x.emoji,
-                createdAt: Number(x.created_at)
-              };
-            })
-          : [];
-        const viewers = r.user_id === user.id
-          ? views.map((v) => {
-              const vu = this.getUserById(v.viewer_id);
-              return {
-                userId: v.viewer_id,
-                displayName: vu?.display_name || "Người dùng",
-                avatarColor: Number(vu?.avatar_color || 0xFF22D3EE),
-                avatarFileId: vu?.avatar_file_id || null,
-                viewedAt: Number(v.viewed_at)
-              };
-            })
-          : [];
-        return {
-          id: r.id,
-          userId: r.user_id,
-          username: u?.username || "",
-          displayName: u?.display_name || "Người dùng",
-          avatarColor: Number(u?.avatar_color || 0xFF22D3EE),
-          avatarFileId: u?.avatar_file_id || null,
-          mediaType: r.media_type,
-          fileId: r.file_id,
-          thumbFileId: r.thumb_file_id || null,
-          caption: r.caption || "",
-          musicTitle: r.music_title || "",
-          musicArtist: r.music_artist || "",
-          musicPreviewUrl: r.music_preview_url || "",
-          musicArtworkUrl: r.music_artwork_url || "",
-          createdAt: Number(r.created_at),
-          expiresAt: Number(r.expires_at),
-          viewCount: views.length,
-          viewedByMe: views.some((v) => v.viewer_id === user.id),
-          viewers,
-          myReaction,
-          reactions
-        };
-      });
-      return jsonResponse({ stories });
+      return jsonResponse({ ok: true, stories: [] });
     }
-
-    if (pathname === "/api/stories" && request.method === "POST") {
-      const body = await request.json().catch(() => ({}));
-      const mediaType = String(body.mediaType || "IMAGE").toUpperCase() === "VIDEO" ? "VIDEO" : "IMAGE";
-      const fileId = String(body.fileId || "").trim();
-      const thumbFileId = String(body.thumbFileId || "").trim() || null;
-      const caption = String(body.caption || "").trim().slice(0, 200);
-      const musicTitle = String(body.musicTitle || "").trim().slice(0, 60);
-      const musicArtist = String(body.musicArtist || "").trim().slice(0, 60);
-      const rawPrev = String(body.musicPreviewUrl || "").trim().slice(0, 400);
-      const rawArt = String(body.musicArtworkUrl || "").trim().slice(0, 400);
-      const musicPreviewUrl = /^https:\/\//i.test(rawPrev) ? rawPrev : "";
-      const musicArtworkUrl = /^https:\/\//i.test(rawArt) ? rawArt : "";
-      if (!fileId) return jsonResponse({ error: "Thiếu tệp ảnh/video cho Story" }, 400);
-      const id = crypto.randomUUID();
-      const now = Date.now();
-      const expiresAt = now + 24 * 3600 * 1000;
-      this.sql.exec(
-        "INSERT INTO stories (id, user_id, media_type, file_id, thumb_file_id, caption, music_title, music_artist, music_preview_url, music_artwork_url, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        id, user.id, mediaType, fileId, thumbFileId, caption, musicTitle, musicArtist, musicPreviewUrl, musicArtworkUrl, now, expiresAt
-      );
-      for (const fid of this.getFriendIds(user.id)) {
-        this.sendToUser(fid, { event: "story_updated", userId: user.id });
-        this.createNotification(
-          fid,
-          user,
-          "NEW_STORY",
-          id,
-          caption ? `vừa đăng story mới: ${caption.slice(0, 60)}` : "vừa đăng một story 24h mới"
-        );
-      }
-      return jsonResponse({ ok: true, id, expiresAt }, 201);
-    }
-
-    const storyViewMatch = pathname.match(/^\/api\/stories\/([^/]+)\/view$/);
-    if (storyViewMatch && request.method === "POST") {
-      const storyId = storyViewMatch[1];
-      const storyRow = this.sql.exec("SELECT user_id FROM stories WHERE id = ?", storyId).toArray()[0];
-      if (!storyRow) return jsonResponse({ error: "Story không tồn tại hoặc đã hết hạn" }, 404);
-      if (storyRow.user_id !== user.id) {
-        this.sql.exec("INSERT OR IGNORE INTO story_views (story_id, viewer_id, viewed_at) VALUES (?, ?, ?)", storyId, user.id, Date.now());
-      }
-      const viewCount = Number(this.sql.exec("SELECT COUNT(*) AS c FROM story_views WHERE story_id = ?", storyId).toArray()[0]?.c || 0);
-      return jsonResponse({ ok: true, viewCount });
-    }
-
-    const storyReactMatch = pathname.match(/^\/api\/stories\/([^/]+)\/react$/);
-    if (storyReactMatch && request.method === "POST") {
-      const storyId = storyReactMatch[1];
-      const body = await request.json().catch(() => ({}));
-      const emoji = String(body.emoji || "").trim().slice(0, 8);
-      if (!emoji) return jsonResponse({ error: "Thiếu biểu tượng cảm xúc" }, 400);
-      const storyRow = this.sql.exec("SELECT user_id, caption FROM stories WHERE id = ? AND expires_at > ?", storyId, Date.now()).toArray()[0];
-      if (!storyRow) return jsonResponse({ error: "Story không tồn tại hoặc đã hết hạn" }, 404);
-      const existing = this.sql.exec("SELECT emoji FROM story_reactions WHERE story_id = ? AND reactor_id = ?", storyId, user.id).toArray()[0];
-      let myReaction = null;
-      if (existing && existing.emoji === emoji) {
-        this.sql.exec("DELETE FROM story_reactions WHERE story_id = ? AND reactor_id = ?", storyId, user.id);
-      } else {
-        this.sql.exec(
-          "INSERT OR REPLACE INTO story_reactions (story_id, reactor_id, emoji, created_at) VALUES (?, ?, ?, ?)",
-          storyId, user.id, emoji, Date.now()
-        );
-        myReaction = emoji;
-        if (storyRow.user_id !== user.id) {
-          const summary = storyRow.caption ? `story "${storyRow.caption.slice(0, 36)}"` : "story 24h";
-          const msg = `đã thả ${emoji} vào ${summary} của bạn`;
-          this.createNotification(storyRow.user_id, user, "STORY_REACTION", storyId, msg);
-          await this.sendPushToUser(storyRow.user_id, user.id, user.display_name, msg, user.avatar_file_id || null, { kind: "activity", notifType: "STORY_REACTION" }).catch(() => {});
-        }
-      }
-      this.sendToUser(storyRow.user_id, { event: "story_updated", userId: storyRow.user_id });
-      const rRows = this.sql.exec("SELECT reactor_id, emoji, created_at FROM story_reactions WHERE story_id = ? ORDER BY created_at DESC", storyId).toArray();
-      const reactions = storyRow.user_id === user.id
-        ? rRows.map((x) => {
-            const ru = this.getUserById(x.reactor_id);
-            return {
-              userId: x.reactor_id,
-              displayName: ru?.display_name || "Người dùng",
-              avatarColor: Number(ru?.avatar_color || 0xFF22D3EE),
-              avatarFileId: ru?.avatar_file_id || null,
-              emoji: x.emoji,
-              createdAt: Number(x.created_at)
-            };
-          })
-        : [];
-      return jsonResponse({ ok: true, myReaction, reactions });
-    }
-
-    const storyDeleteMatch = pathname.match(/^\/api\/stories\/([^/]+)\/delete$/);
-    if (storyDeleteMatch && request.method === "POST") {
-      const storyId = storyDeleteMatch[1];
-      const storyRow = this.sql.exec("SELECT user_id FROM stories WHERE id = ?", storyId).toArray()[0];
-      if (!storyRow) return jsonResponse({ error: "Không tìm thấy Story" }, 404);
-      if (storyRow.user_id !== user.id) return jsonResponse({ error: "Không có quyền xóa Story này" }, 403);
-      this.sql.exec("DELETE FROM story_reactions WHERE story_id = ?", storyId);
-      this.sql.exec("DELETE FROM story_views WHERE story_id = ?", storyId);
-      this.sql.exec("DELETE FROM stories WHERE id = ?", storyId);
-      return jsonResponse({ ok: true });
+    if (pathname === "/api/stories" || pathname.startsWith("/api/stories/")) {
+      return jsonResponse({ error: "Tính năng Story đã ngừng hoạt động" }, 410);
     }
 
     // Friends Feed (v9.0.0)

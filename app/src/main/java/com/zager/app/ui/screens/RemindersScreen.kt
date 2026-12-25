@@ -149,7 +149,7 @@ private fun ActivityNotificationsList(
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    text = "Chưa có thông báo mới.\nBài đăng, tim, bình luận, story, cảm xúc và lời mời kết bạn sẽ hiện ở đây.",
+                    text = "Chưa có thông báo mới.\nBài đăng, tim, bình luận, cảm xúc và lời mời kết bạn sẽ hiện ở đây.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium,
                     textAlign = TextAlign.Center
@@ -221,9 +221,7 @@ private fun ActivityNotificationsList(
                     "POST_LIKE" -> "❤️"
                     "POST_COMMENT" -> "💬"
                     "NEW_POST" -> "📰"
-                    "NEW_STORY" -> "✨"
                     "NOTE_REACTION" -> "💭"
-                    "STORY_REACTION" -> "😍"
                     "FRIEND_REQUEST" -> "👋"
                     "FRIEND_ACCEPTED" -> "🤝"
                     else -> "🔔"

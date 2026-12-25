@@ -363,38 +363,6 @@ data class ProfilePost(
     val comments: List<ProfilePostComment>
 )
 
-data class StoryViewer(
-    val userId: String,
-    val displayName: String,
-    val avatarColor: Long,
-    val avatarFileId: String? = null,
-    val viewedAt: Long
-)
-
-data class StoryItem(
-    val id: String,
-    val userId: String,
-    val username: String,
-    val displayName: String,
-    val avatarColor: Long,
-    val avatarFileId: String? = null,
-    val mediaType: String,
-    val fileId: String,
-    val thumbFileId: String? = null,
-    val caption: String,
-    val musicTitle: String = "",
-    val musicArtist: String = "",
-    val musicPreviewUrl: String = "",
-    val musicArtworkUrl: String = "",
-    val createdAt: Long,
-    val expiresAt: Long,
-    val viewCount: Int,
-    val viewedByMe: Boolean,
-    val viewers: List<StoryViewer> = emptyList(),
-    val myReaction: String? = null,
-    val reactions: List<ReactionEntry> = emptyList()
-)
-
 data class ListenTogetherState(
     val roomKey: String = "",
     val friendId: String? = null,
@@ -468,7 +436,7 @@ data class FriendRequestItem(
 
 data class NotificationItem(
     val id: String,
-    val type: String, // FRIEND_REQUEST | FRIEND_ACCEPTED | NEW_POST | POST_LIKE | POST_COMMENT | NEW_STORY
+    val type: String, // FRIEND_REQUEST | FRIEND_ACCEPTED | NEW_POST | POST_LIKE | POST_COMMENT | NOTE_REACTION
     val targetId: String? = null,
     val body: String,
     val isRead: Boolean,

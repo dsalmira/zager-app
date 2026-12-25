@@ -275,8 +275,6 @@ private fun ZagerOnlineApp(
     val listenReactions by com.zager.app.util.ListenTogetherService.reactions.collectAsState()
     val listenWebView by com.zager.app.util.ListenTogetherService.liveWebView.collectAsState()
     val listenSleepLabel by com.zager.app.util.ListenTogetherService.sleepTimerLabel.collectAsState()
-    var storySelectedMusic by remember { mutableStateOf<com.zager.app.data.MusicTrack?>(null) }
-    var showStoryMusicPicker by remember { mutableStateOf(false) }
 
     fun sendListenAction(
         friendId: String?,
@@ -303,34 +301,11 @@ private fun ZagerOnlineApp(
     var groupMessages by remember { mutableStateOf<List<GroupChatMessage>>(emptyList()) }
     var chatPreferencesByFriend by remember { mutableStateOf<Map<String, com.zager.app.data.ChatPreferences>>(emptyMap()) }
     var notes by remember { mutableStateOf<List<com.zager.app.data.UserNote>>(emptyList()) }
-    var stories by remember { mutableStateOf<List<com.zager.app.data.StoryItem>>(emptyList()) }
     var feedPosts by remember { mutableStateOf<List<com.zager.app.data.FeedPost>>(emptyList()) }
     var feedLoading by remember { mutableStateOf(false) }
-    var pendingStoryUri by remember { mutableStateOf<Pair<String, Uri>?>(null) }
-    var storyCaptionDraft by remember { mutableStateOf("") }
     var pendingCropEdit by remember { mutableStateOf<Triple<Uri, com.zager.app.ui.screens.CropMode, (Uri) -> Unit>?>(null) }
     var pendingImageEdit by remember { mutableStateOf<Pair<Uri, (Uri) -> Unit>?>(null) }
     var pendingVideoEdit by remember { mutableStateOf<Pair<Uri, (Uri, java.io.File?, String) -> Unit>?>(null) }
-    var preBakedStoryThumb by remember { mutableStateOf<java.io.File?>(null) }
-    val storyPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            val mime = context.contentResolver.getType(uri) ?: ""
-            val mType = if (mime.startsWith("video/")) "VIDEO" else "IMAGE"
-            preBakedStoryThumb = null
-            if (mType == "VIDEO") {
-                pendingVideoEdit = uri to { editedUri, bakedThumb, overlayText ->
-                    preBakedStoryThumb = bakedThumb
-                    storyCaptionDraft = overlayText
-                    pendingStoryUri = "VIDEO" to editedUri
-                }
-            } else {
-                pendingImageEdit = uri to { editedUri ->
-                    storyCaptionDraft = ""
-                    pendingStoryUri = "IMAGE" to editedUri
-                }
-            }
-        }
-    }
     var stickers by remember { mutableStateOf<List<com.zager.app.data.PersonalSticker>>(emptyList()) }
     var folders by remember { mutableStateOf<List<com.zager.app.data.ChatFolder>>(emptyList()) }
     var scheduledMessages by remember { mutableStateOf<List<com.zager.app.data.ScheduledMessageItem>>(emptyList()) }
@@ -597,7 +572,6 @@ private fun ZagerOnlineApp(
             }
             api.getGroups(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { groups = it }
             api.getNotes(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { notes = it }
-            api.getStories(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { stories = it }
             api.getStickers(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { stickers = it }
             api.getFolders(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { folders = it }
             api.getScheduledMessages(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { scheduledMessages = it }
@@ -994,13 +968,6 @@ private fun ZagerOnlineApp(
                     val tokNow = authToken
                     if (tokNow != null && route is ZagerRoute.Feed) {
                         scope.launch { api.getFeed(ZagerPreferences.DEFAULT_SERVER_URL, tokNow).onSuccess { feedPosts = it } }
-                    }
-                }
-
-                is RealtimeEvent.StoryUpdated -> {
-                    val tokNow = authToken
-                    if (tokNow != null) {
-                        scope.launch { api.getStories(ZagerPreferences.DEFAULT_SERVER_URL, tokNow).onSuccess { stories = it } }
                     }
                 }
 
@@ -1592,7 +1559,6 @@ private fun ZagerOnlineApp(
                     pendingAddUsername = pendingAddUsername,
                     onConsumeScannedUsername = { ZagerApp.pendingAddUsername.value = null },
                     notes = notes,
-                    stories = stories,
                     typingModes = typingModes,
                     onUpdateMyNote = { noteText, musicTitle, musicArtist, previewUrl, artworkUrl ->
                         scope.launch {
@@ -1633,40 +1599,6 @@ private fun ZagerOnlineApp(
                                     ).show()
                                 }
                                 .onFailure { Toast.makeText(context, it.message ?: "Không thể thả cảm xúc", Toast.LENGTH_SHORT).show() }
-                        }
-                    },
-                    onAddStoryClick = {
-                        storyPicker.launch(arrayOf("image/*", "video/*"))
-                    },
-                    onStoryViewed = { storyId ->
-                        scope.launch {
-                            api.markStoryViewed(ZagerPreferences.DEFAULT_SERVER_URL, token, storyId).onSuccess { cnt ->
-                                stories = stories.map { if (it.id == storyId) it.copy(viewedByMe = true, viewCount = cnt) else it }
-                            }
-                        }
-                    },
-                    onReactToStory = { storyId, emoji ->
-                        scope.launch {
-                            api.reactToStory(ZagerPreferences.DEFAULT_SERVER_URL, token, storyId, emoji)
-                                .onSuccess { (myR, list) ->
-                                    stories = stories.map { st ->
-                                        if (st.id == storyId) st.copy(myReaction = myR, reactions = if (st.userId == user.id) list else st.reactions) else st
-                                    }
-                                    Toast.makeText(
-                                        context,
-                                        if (myR != null) "Đã thả $myR" else "Đã gỡ cảm xúc",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                                .onFailure { Toast.makeText(context, it.message ?: "Không thể thả cảm xúc", Toast.LENGTH_SHORT).show() }
-                        }
-                    },
-                    onDeleteStory = { storyId ->
-                        scope.launch {
-                            api.deleteStory(ZagerPreferences.DEFAULT_SERVER_URL, token, storyId).onSuccess {
-                                stories = stories.filterNot { it.id == storyId }
-                                Toast.makeText(context, "Đã xóa Story", Toast.LENGTH_SHORT).show()
-                            }
                         }
                     },
                     onOpenFeed = {
@@ -2512,7 +2444,7 @@ private fun ZagerOnlineApp(
                         }
                         when (n.type) {
                             "NEW_POST", "POST_LIKE", "POST_COMMENT" -> route = ZagerRoute.Feed
-                            "NEW_STORY", "NOTE_REACTION", "STORY_REACTION" -> route = ZagerRoute.Friends
+                            "NOTE_REACTION" -> route = ZagerRoute.Friends
                             "FRIEND_REQUEST", "FRIEND_ACCEPTED" -> openUserProfile(n.actorId, ZagerRoute.Reminders)
                         }
                     },
@@ -2954,87 +2886,6 @@ private fun ZagerOnlineApp(
         }
         }
 
-        // Story 24h upload caption + optional 30s music dialog
-        pendingStoryUri?.let { (mediaType, uri) ->
-            com.zager.app.ui.screens.SoftGlassDialog(
-                onDismissRequest = { pendingStoryUri = null; storySelectedMusic = null },
-                title = { Text(if (mediaType == "VIDEO") "🎬 Đăng Story Video" else "✨ Đăng Story Ảnh") },
-                text = {
-                    androidx.compose.foundation.layout.Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(androidx.compose.ui.unit.Dp(10f))) {
-                        androidx.compose.material3.OutlinedTextField(
-                            shape = com.zager.app.ui.screens.SoftGlassFieldShape,
-                            value = storyCaptionDraft,
-                            onValueChange = { if (it.length <= 200) storyCaptionDraft = it },
-                            label = { Text("Chú thích (tùy chọn)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        androidx.compose.material3.OutlinedButton(
-                            onClick = { showStoryMusicPicker = true },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = com.zager.app.ui.screens.SoftGlassFieldShape
-                        ) {
-                            Text(
-                                storySelectedMusic?.let { "🎵 ${it.title} • ${it.artist}" } ?: "🎵 Chèn nhạc nền 30s (tùy chọn)",
-                                maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                            )
-                        }
-                        if (storySelectedMusic != null) {
-                            TextButton(onClick = { storySelectedMusic = null }) {
-                                Text("Gỡ nhạc nền", color = androidx.compose.material3.MaterialTheme.colorScheme.error)
-                            }
-                        }
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        val cap = storyCaptionDraft.trim()
-                        val selMusic = storySelectedMusic
-                        pendingStoryUri = null
-                        storySelectedMusic = null
-                        val doStoryUpload: (Uri, String?) -> Unit = { finalUri, preThumb ->
-                            scope.launch {
-                                Toast.makeText(context, "Đang đăng Story 24h...", Toast.LENGTH_SHORT).show()
-                                val thumbId = preThumb ?: if (mediaType == "VIDEO") {
-                                    val tf = preBakedStoryThumb ?: FileUtils.createLocalVideoThumbnailFile(context, finalUri)
-                                    preBakedStoryThumb = null
-                                    if (tf != null) {
-                                        val tRes = api.uploadFileChunked(context, ZagerPreferences.DEFAULT_SERVER_URL, token, Uri.fromFile(tf)) {}
-                                        tf.delete()
-                                        tRes.getOrNull()?.fileId
-                                    } else null
-                                } else null
-                                api.uploadFileChunked(context, ZagerPreferences.DEFAULT_SERVER_URL, token, finalUri) {}
-                                    .onSuccess { up ->
-                                        api.createStory(
-                                            baseUrl = ZagerPreferences.DEFAULT_SERVER_URL,
-                                            token = token,
-                                            mediaType = mediaType,
-                                            fileId = up.fileId,
-                                            caption = cap,
-                                            thumbFileId = thumbId,
-                                            musicTitle = selMusic?.title.orEmpty(),
-                                            musicArtist = selMusic?.artist.orEmpty(),
-                                            musicPreviewUrl = selMusic?.previewUrl.orEmpty(),
-                                            musicArtworkUrl = selMusic?.artworkUrl.orEmpty()
-                                        )
-                                            .onSuccess {
-                                                api.getStories(ZagerPreferences.DEFAULT_SERVER_URL, token).onSuccess { stories = it }
-                                                Toast.makeText(context, "Đã đăng Story 24h!", Toast.LENGTH_SHORT).show()
-                                            }
-                                            .onFailure { Toast.makeText(context, it.message ?: "Không đăng được Story", Toast.LENGTH_SHORT).show() }
-                                    }
-                                    .onFailure { Toast.makeText(context, it.message ?: "Không tải tệp Story lên được", Toast.LENGTH_SHORT).show() }
-                            }
-                        }
-                        doStoryUpload(uri, null)
-                    }) { Text("Đăng ngay") }
-                },
-                dismissButton = { TextButton(onClick = { pendingStoryUri = null; storySelectedMusic = null; preBakedStoryThumb?.delete(); preBakedStoryThumb = null }) { Text("Hủy") } }
-            )
-        }
-
         val activeLt = listenTogetherState
         val showYtHost = activeLt != null && activeLt.joined &&
             activeLt.currentTrack.sourceType == "youtube" && listenWebView != null
@@ -3063,23 +2914,6 @@ private fun ZagerOnlineApp(
                     )
                 }
             }
-        }
-
-        if (showStoryMusicPicker) {
-            com.zager.app.ui.screens.MusicTrackPickerDialog(
-                title = "🎵 Nhạc nền Story (30s)",
-                allowSkip = true,
-                onSearchMusic = { q -> api.searchMusic(ZagerPreferences.DEFAULT_SERVER_URL, token, q) },
-                onSelect = { track ->
-                    storySelectedMusic = track
-                    showStoryMusicPicker = false
-                },
-                onSkip = {
-                    storySelectedMusic = null
-                    showStoryMusicPicker = false
-                },
-                onDismiss = { showStoryMusicPicker = false }
-            )
         }
 
         // Crop / Zoom Confirm Dialog for Avatar (1:1 circle), Cover (16:9), Wallpaper (9:16)

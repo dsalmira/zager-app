@@ -197,36 +197,19 @@ fun SoftGlassDialog(
 fun NotesStripRow(
     currentUser: UserAccount,
     notes: List<UserNote>,
-    stories: List<StoryItem> = emptyList(),
     resolveFileUrl: (String) -> String,
     onUpdateMyNote: (text: String, musicTitle: String, musicArtist: String, musicPreviewUrl: String, musicArtworkUrl: String) -> Unit,
     onSearchMusic: suspend (String) -> Result<List<MusicTrack>> = { Result.success(emptyList()) },
     onReplyToNote: (friendId: String, noteText: String, replyText: String) -> Unit = { _, _, _ -> },
     onReactToNote: (ownerId: String, emoji: String) -> Unit = { _, _ -> },
-    onAddStoryClick: () -> Unit = {},
-    onStoryViewed: (String) -> Unit = {},
-    onReactToStory: (storyId: String, emoji: String) -> Unit = { _, _ -> },
-    onDeleteStory: (String) -> Unit = {},
     onOpenFriendChat: (String) -> Unit
 ) {
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val zc = com.zager.app.ui.theme.LocalZagerColors.current
     var showEditMyNote by remember { mutableStateOf(false) }
     var viewingNote by remember { mutableStateOf<UserNote?>(null) }
-    var viewingStoryIndex by remember { mutableStateOf<Int?>(null) }
-    var pendingDeleteStory by remember { mutableStateOf<StoryItem?>(null) }
     val myNote = notes.firstOrNull { it.userId == currentUser.id }
     val friendNotes = notes.filter { it.userId != currentUser.id }
-
-    // Group stories: my story first, then friends
-    val myStories = stories.filter { it.userId == currentUser.id }
-    val orderedStories = remember(stories, currentUser.id) {
-        val mine = stories.filter { it.userId == currentUser.id }
-        val others = stories.filter { it.userId != currentUser.id }
-        mine + others
-    }
-    val friendStoryOwners = remember(stories, currentUser.id) {
-        stories.filter { it.userId != currentUser.id }.distinctBy { it.userId }
-    }
 
     val spin = androidx.compose.animation.core.rememberInfiniteTransition(label = "noteSpin")
     val spinDeg by spin.animateFloat(
@@ -245,7 +228,7 @@ fun NotesStripRow(
             .padding(horizontal = 14.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // My Note + Add Story pill
+        // My Note pill (tap anywhere opens Note editor directly)
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
@@ -253,10 +236,10 @@ fun NotesStripRow(
                 .springPress { showEditMyNote = true }
         ) {
             Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.88f),
+                shape = RoundedCornerShape(999.dp),
+                color = zc.glassSurfaceAlt,
                 contentColor = MaterialTheme.colorScheme.onSurface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                border = BorderStroke(1.dp, zc.glassBorderStrong)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -267,7 +250,7 @@ fun NotesStripRow(
                         Text(
                             text = "♪",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = zc.accentText,
                             modifier = Modifier.graphicsLayer { rotationZ = spinDeg }
                         )
                     }
@@ -285,99 +268,25 @@ fun NotesStripRow(
                 }
             }
             Spacer(Modifier.height(4.dp))
-            Box(contentAlignment = Alignment.BottomEnd) {
-                Box(
-                    modifier = Modifier
-                        .border(
-                            width = if (myStories.isNotEmpty()) 2.dp else 0.dp,
-                            brush = Brush.linearGradient(listOf(Color(0xFF22D3EE), Color(0xFF8B5CF6), Color(0xFFEC4899))),
-                            shape = CircleShape
-                        )
-                        .padding(if (myStories.isNotEmpty()) 2.dp else 0.dp)
-                        .clickable {
-                            if (myStories.isNotEmpty()) {
-                                val idx = orderedStories.indexOfFirst { it.userId == currentUser.id }
-                                if (idx >= 0) viewingStoryIndex = idx
-                            } else {
-                                showEditMyNote = true
-                            }
-                        }
-                ) {
-                    AvatarBadge(
-                        name = currentUser.displayName,
-                        color = Color(currentUser.avatarColor),
-                        sizeDp = 44,
-                        avatarUrl = currentUser.avatarFileId?.let(resolveFileUrl)
-                    )
-                }
-                Surface(
-                    onClick = onAddStoryClick,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary,
-                    contentColor = Color.White,
-                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.surface),
-                    modifier = Modifier.size(18.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text("+", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
+            Box(
+                modifier = Modifier
+                    .border(2.dp, zc.accentBrush, CircleShape)
+                    .padding(2.dp)
+            ) {
+                AvatarBadge(
+                    name = currentUser.displayName,
+                    color = Color(currentUser.avatarColor),
+                    sizeDp = 44,
+                    avatarUrl = currentUser.avatarFileId?.let(resolveFileUrl)
+                )
             }
+            Spacer(Modifier.height(2.dp))
             Text(
-                text = if (myStories.isNotEmpty()) "Tin của bạn" else "Bạn",
+                text = "Bạn",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1
             )
-        }
-
-        // Friend Stories with gradient ring
-        friendStoryOwners.forEach { st ->
-            val unviewed = stories.any { it.userId == st.userId && !it.viewedByMe }
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .width(68.dp)
-                    .springPress {
-                        val idx = orderedStories.indexOfFirst { it.id == st.id }
-                        if (idx >= 0) viewingStoryIndex = idx
-                    }
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (unviewed) Color(0x33EC4899) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                    border = BorderStroke(1.dp, if (unviewed) Color(0x88EC4899) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                ) {
-                    Text(
-                        text = if (st.mediaType == "VIDEO") "🎬 Tin" else "✨ Tin",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontSize = 10.sp,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-                Box(
-                    modifier = Modifier
-                        .border(
-                            width = 2.2.dp,
-                            brush = if (unviewed) {
-                                Brush.linearGradient(listOf(Color(0xFF22D3EE), Color(0xFF8B5CF6), Color(0xFFEC4899)))
-                            } else {
-                                Brush.linearGradient(listOf(MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)))
-                            },
-                            shape = CircleShape
-                        )
-                        .padding(2.dp)
-                ) {
-                    AvatarBadge(
-                        name = st.displayName,
-                        color = Color(st.avatarColor),
-                        sizeDp = 42,
-                        avatarUrl = st.avatarFileId?.let(resolveFileUrl)
-                    )
-                }
-                Text(st.displayName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
         }
 
         // Friend 24h Notes
@@ -822,368 +731,6 @@ fun NotesStripRow(
                 TextButton(onClick = { viewingNote = null }) { Text("Đóng") }
             }
         )
-    }
-
-    // Fullscreen Swipeable Story Viewer Dialog
-    viewingStoryIndex?.let { startIdx ->
-        if (orderedStories.isNotEmpty()) {
-            StoryViewerDialog(
-                stories = orderedStories,
-                initialIndex = startIdx.coerceIn(0, orderedStories.lastIndex),
-                currentUserId = currentUser.id,
-                resolveFileUrl = resolveFileUrl,
-                onViewed = onStoryViewed,
-                onReact = onReactToStory,
-                onRequestDelete = { st -> pendingDeleteStory = st },
-                onReply = { ownerId, caption, reply -> onReplyToNote(ownerId, caption.ifBlank { "Story 24h" }, reply) },
-                onDismiss = { viewingStoryIndex = null }
-            )
-        }
-    }
-
-    pendingDeleteStory?.let { st ->
-        SoftGlassConfirmDialog(
-            title = "Xóa Story này?",
-            message = "Story sẽ bị xóa ngay và không thể hoàn tác.",
-            confirmText = "Xóa Story",
-            previewUrl = (st.thumbFileId ?: st.fileId).let(resolveFileUrl),
-            isVideoPreview = st.mediaType == "VIDEO",
-            onConfirm = {
-                onDeleteStory(st.id)
-                pendingDeleteStory = null
-                viewingStoryIndex = null
-            },
-            onDismiss = { pendingDeleteStory = null }
-        )
-    }
-}
-
-@Composable
-private fun StoryViewerDialog(
-    stories: List<StoryItem>,
-    initialIndex: Int,
-    currentUserId: String,
-    resolveFileUrl: (String) -> String,
-    onViewed: (String) -> Unit,
-    onReact: (storyId: String, emoji: String) -> Unit,
-    onRequestDelete: (StoryItem) -> Unit,
-    onReply: (ownerId: String, caption: String, reply: String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var idx by remember(stories) { mutableIntStateOf(initialIndex.coerceIn(0, (stories.size - 1).coerceAtLeast(0))) }
-    var dragY by remember { mutableFloatStateOf(0f) }
-    var dragX by remember { mutableFloatStateOf(0f) }
-    var replyDraft by remember { mutableStateOf("") }
-    var progress by remember { mutableFloatStateOf(0f) }
-    var isPaused by remember { mutableStateOf(false) }
-    var isMusicMuted by remember { mutableStateOf(false) }
-    val story = stories.getOrNull(idx) ?: return
-
-    // 5-second auto-advance progress bar (pauses while holding or typing a reply)
-    LaunchedEffect(story.id) {
-        onViewed(story.id)
-        progress = 0f
-    }
-    LaunchedEffect(story.id, isPaused, replyDraft.isNotEmpty(), stories.size) {
-        val stepMs = 50L
-        val durationMs = if (story.mediaType == "VIDEO") 9_000f else 5_000f
-        while (progress < 1f) {
-            if (!isPaused && replyDraft.isEmpty()) {
-                progress = (progress + stepMs / durationMs).coerceAtMost(1f)
-            }
-            kotlinx.coroutines.delay(stepMs)
-        }
-        if (idx < stories.lastIndex) idx++ else onDismiss()
-    }
-
-    // Auto-play 30s looping iTunes background music if attached to story
-    val storyMusicPlayer = remember { mutableStateOf<android.media.MediaPlayer?>(null) }
-    DisposableEffect(story.id, story.musicPreviewUrl) {
-        val url = story.musicPreviewUrl
-        var mp: android.media.MediaPlayer? = null
-        if (url.startsWith("https://")) {
-            mp = runCatching {
-                android.media.MediaPlayer().apply {
-                    setDataSource(url)
-                    isLooping = true
-                    setOnPreparedListener { ready ->
-                        val vol = if (isMusicMuted) 0f else 1f
-                        ready.setVolume(vol, vol)
-                        if (!isPaused) ready.start()
-                    }
-                    prepareAsync()
-                }
-            }.getOrNull()
-            storyMusicPlayer.value = mp
-        } else {
-            storyMusicPlayer.value = null
-        }
-        onDispose {
-            runCatching { mp?.stop(); mp?.release() }
-            if (storyMusicPlayer.value === mp) storyMusicPlayer.value = null
-        }
-    }
-    LaunchedEffect(isMusicMuted) {
-        val vol = if (isMusicMuted) 0f else 1f
-        runCatching { storyMusicPlayer.value?.setVolume(vol, vol) }
-    }
-    LaunchedEffect(isPaused) {
-        runCatching {
-            val mp = storyMusicPlayer.value ?: return@LaunchedEffect
-            if (isPaused && mp.isPlaying) mp.pause()
-            else if (!isPaused && !mp.isPlaying) mp.start()
-        }
-    }
-
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = (1f - (dragY.coerceAtLeast(0f) / 600f)).coerceIn(0.4f, 1f)))
-                .graphicsLayer {
-                    translationY = dragY.coerceAtLeast(0f)
-                    translationX = dragX * 0.25f
-                }
-                .pointerInput(idx, stories.size) {
-                    detectDragGestures(
-                        onDragEnd = {
-                            if (dragY > 180f) {
-                                onDismiss()
-                            } else if (dragX < -120f && idx < stories.lastIndex) {
-                                idx++
-                            } else if (dragX > 120f && idx > 0) {
-                                idx--
-                            }
-                            dragY = 0f
-                            dragX = 0f
-                        },
-                        onDragCancel = { dragY = 0f; dragX = 0f }
-                    ) { change, dragAmount ->
-                        change.consume()
-                        if (kotlin.math.abs(dragAmount.y) >= kotlin.math.abs(dragAmount.x)) {
-                            dragY = (dragY + dragAmount.y).coerceAtLeast(0f)
-                        } else {
-                            dragX += dragAmount.x
-                        }
-                    }
-                }
-                .pointerInput(idx, stories.size) {
-                    detectTapGestures(
-                        onPress = {
-                            isPaused = true
-                            tryAwaitRelease()
-                            isPaused = false
-                        },
-                        onTap = { offset ->
-                            val w = size.width.toFloat().coerceAtLeast(1f)
-                            if (offset.x < w * 0.30f) {
-                                if (idx > 0) idx-- else progress = 0f
-                            } else if (offset.x > w * 0.65f) {
-                                if (idx < stories.lastIndex) idx++ else onDismiss()
-                            }
-                        }
-                    )
-                }
-        ) {
-            val mediaUrl = resolveFileUrl(story.fileId)
-            val thumbUrl = story.thumbFileId?.let(resolveFileUrl)
-            if (story.mediaType == "VIDEO") {
-                VideoThumbnailPreview(
-                    videoUrl = mediaUrl,
-                    showCenterPlay = true,
-                    showDurationBadge = false,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                AsyncImage(
-                    model = thumbUrl ?: mediaUrl,
-                    contentDescription = story.caption,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-
-            // Animated progress bars + header + music pill
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    stories.indices.forEach { i ->
-                        val frac = when {
-                            i < idx -> 1f
-                            i == idx -> progress
-                            else -> 0f
-                        }
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(3.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(Color.White.copy(alpha = 0.32f))
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(frac)
-                                    .height(3.dp)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(Color.White)
-                            )
-                        }
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        AvatarBadge(
-                            name = story.displayName,
-                            color = Color(story.avatarColor),
-                            sizeDp = 34,
-                            avatarUrl = story.avatarFileId?.let(resolveFileUrl)
-                        )
-                        Column {
-                            Text(story.displayName, color = Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-                            Text("👁 ${story.viewCount} lượt xem" + if (isPaused) " • Tạm dừng" else "", color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (story.musicTitle.isNotBlank()) {
-                            TextButton(onClick = { isMusicMuted = !isMusicMuted }) {
-                                Text(if (isMusicMuted) "🔇" else "🔊", fontSize = 16.sp)
-                            }
-                        }
-                        if (story.userId == currentUserId) {
-                            IconButton(onClick = { onRequestDelete(story) }) {
-                                Icon(Icons.Rounded.Delete, contentDescription = "Xóa Story", tint = Color(0xFFFF6B6B))
-                            }
-                        }
-                        IconButton(onClick = onDismiss) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Đóng", tint = Color.White)
-                        }
-                    }
-                }
-                if (story.musicTitle.isNotBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = Color.Black.copy(alpha = 0.5f)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (story.musicArtworkUrl.isNotBlank()) {
-                                AsyncImage(
-                                    model = story.musicArtworkUrl,
-                                    contentDescription = story.musicTitle,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.size(20.dp).clip(CircleShape)
-                                )
-                            } else {
-                                Text("♪", color = Color(0xFF22D3EE), fontWeight = FontWeight.Bold)
-                            }
-                            Text(
-                                "${story.musicTitle}${if (story.musicArtist.isNotBlank()) " • ${story.musicArtist}" else ""}",
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Bottom caption + reply / viewers list
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (story.caption.isNotBlank()) {
-                    Text(story.caption, color = Color.White, style = MaterialTheme.typography.bodyLarge)
-                }
-                if (story.userId == currentUserId && (story.viewers.isNotEmpty() || story.reactions.isNotEmpty())) {
-                    val reactByUser = remember(story.reactions) { story.reactions.associateBy { it.userId } }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                        story.reactions.filter { r -> story.viewers.none { it.userId == r.userId } }.forEach { r ->
-                            Surface(shape = RoundedCornerShape(50), color = Color.White.copy(alpha = 0.22f)) {
-                                Text("${r.emoji} ${r.displayName}", color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
-                            }
-                        }
-                        story.viewers.take(16).forEach { v ->
-                            val rx = reactByUser[v.userId]?.emoji
-                            Surface(shape = RoundedCornerShape(50), color = Color.White.copy(alpha = if (rx != null) 0.24f else 0.16f)) {
-                                Text(
-                                    if (rx != null) "$rx ${v.displayName}" else "👁 ${v.displayName}",
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                    }
-                } else if (story.userId != currentUserId) {
-                    val quickEmojis = listOf("❤️", "😂", "🔥", "👍", "😮")
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly
-                    ) {
-                        quickEmojis.forEach { emoji ->
-                            val selected = story.myReaction == emoji
-                            Surface(
-                                shape = CircleShape,
-                                color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.48f) else Color.White.copy(alpha = 0.16f),
-                                border = if (selected) androidx.compose.foundation.BorderStroke(1.5.dp, Color.White) else null,
-                                modifier = Modifier.springPress(targetScale = 0.85f) {
-                                    onReact(story.id, emoji)
-                                }
-                            ) {
-                                Text(emoji, fontSize = 20.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
-                            }
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            shape = RoundedCornerShape(50),
-                            value = replyDraft,
-                            onValueChange = { replyDraft = it },
-                            placeholder = { Text("Trả lời Story...", color = Color.White.copy(alpha = 0.7f)) },
-                            singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White,
-                                focusedBorderColor = Color.White.copy(alpha = 0.7f),
-                                unfocusedBorderColor = Color.White.copy(alpha = 0.35f)
-                            ),
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(
-                            enabled = replyDraft.isNotBlank(),
-                            shape = RoundedCornerShape(50),
-                            onClick = {
-                                onReply(story.userId, story.caption, replyDraft.trim())
-                                replyDraft = ""
-                                onDismiss()
-                            }
-                        ) { Text("Gửi") }
-                    }
-                }
-            }
-        }
     }
 }
 
