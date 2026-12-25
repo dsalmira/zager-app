@@ -68,6 +68,7 @@ jobs:
 
   build-ios:
     name: Build Unsigned iOS IPA
+    if: false # Tạm ngừng build iOS IPA
     runs-on: macos-latest
 
     steps:
@@ -115,8 +116,8 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [ build, build-ios ]
-    if: always() && github.event_name != 'pull_request' && needs.build.result == 'success'
+    needs: [ build ]
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
 
     steps:
@@ -125,20 +126,6 @@ jobs:
         with:
           name: Zager-debug-apk
           path: release-assets
-
-      - name: Download iOS IPA Artifact (if built)
-        if: needs.build-ios.result == 'success'
-        uses: actions/download-artifact@v4
-        with:
-          name: Zager-iOS-ipa
-          path: ios-tmp
-
-      - name: Rename iOS IPA with version
-        if: needs.build-ios.result == 'success'
-        run: |
-          if [ -f ios-tmp/Zager-iOS.ipa ]; then
-            mv ios-tmp/Zager-iOS.ipa "release-assets/Zager-iOS-v${{ needs.build.outputs.version_name }}.ipa"
-          fi
 
       - name: List Release Assets
         run: ls -lh release-assets/
