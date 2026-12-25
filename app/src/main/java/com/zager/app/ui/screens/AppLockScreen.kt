@@ -39,52 +39,70 @@ fun AppLockScreen(
         }
     }
 
+    val zc = com.zager.app.ui.theme.LocalZagerColors.current
     SoftGlassBackdrop {
-        Surface(Modifier.fillMaxSize(), color = androidx.compose.ui.graphics.Color.Transparent) {
-            Column(
-                Modifier.fillMaxWidth().padding(28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
+        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            SoftGlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(28.dp)
             ) {
-                Text("Zager", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    if (hasBio) "Xác thực vân tay / khuôn mặt hoặc nhập mã PIN" else "Nhập mã PIN để mở khóa",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Spacer(Modifier.height(18.dp))
-                OutlinedTextField(
-                    value = pin,
-                    onValueChange = { pin = it.filter(Char::isDigit).take(8) },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Mã PIN") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    shape = SoftGlassFieldShape
-                )
-                Spacer(Modifier.height(12.dp))
-                Button(onClick = { onUnlock(pin) }, modifier = Modifier.fillMaxWidth(), enabled = pin.isNotEmpty()) {
-                    Text("Mở khóa bằng PIN")
-                }
-                if (hasBio && activity != null) {
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedButton(
-                        onClick = {
-                            BiometricHelper.prompt(
-                                activity = activity,
-                                title = "Mở khóa Zager",
-                                subtitle = "Chạm vân tay hoặc quét khuôn mặt",
-                                negativeText = "Dùng mã PIN",
-                                onSuccess = onBiometricUnlock
-                            )
-                        },
+                Column(
+                    Modifier.fillMaxWidth().padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    ZagerBrandMark(size = 62.dp)
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        "Khóa Zager",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (hasBio) "Xác thực vân tay / khuôn mặt hoặc nhập mã PIN" else "Nhập mã PIN để mở khóa",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(20.dp))
+                    OutlinedTextField(
+                        value = pin,
+                        onValueChange = { pin = it.filter(Char::isDigit).take(8) },
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Icon(Icons.Rounded.Fingerprint, contentDescription = null, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Vân tay / Khuôn mặt")
+                        singleLine = true,
+                        label = { Text("Mã PIN") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        shape = RoundedCornerShape(16.dp)
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    ZagerGradientButton(
+                        text = "Mở khóa bằng PIN",
+                        enabled = pin.isNotEmpty(),
+                        onClick = { onUnlock(pin) },
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 50.dp,
+                        cornerRadius = 16.dp
+                    )
+                    if (hasBio && activity != null) {
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = {
+                                BiometricHelper.prompt(
+                                    activity = activity,
+                                    title = "Mở khóa Zager",
+                                    subtitle = "Chạm vân tay hoặc quét khuôn mặt",
+                                    negativeText = "Dùng mã PIN",
+                                    onSuccess = onBiometricUnlock
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Icon(Icons.Rounded.Fingerprint, contentDescription = null, modifier = Modifier.size(20.dp), tint = zc.accentText)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Vân tay / Khuôn mặt", color = zc.accentText)
+                        }
                     }
                 }
             }

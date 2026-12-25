@@ -11,6 +11,7 @@ import java.io.File
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -64,7 +65,10 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -521,15 +525,18 @@ fun ChatScreen(
         }
     }
 
+    val zc = com.zager.app.ui.theme.LocalZagerColors.current
+    var showChatMoreMenu by remember { mutableStateOf(false) }
+
     Scaffold(
-        modifier = if (selectedMessage != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-            Modifier.blur(14.dp)
-        } else Modifier,
         containerColor = chatBackground ?: MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+                    containerColor = zc.glassSurfaceStrong,
+                    titleContentColor = MaterialTheme.colorScheme.onSurface,
+                    navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
+                    actionIconContentColor = MaterialTheme.colorScheme.onSurface
                 ),
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -548,7 +555,7 @@ fun ChatScreen(
                             avatarUrl = friend.avatarFileId?.let(resolveFileUrl)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
-                        Column {
+                        Column(modifier = Modifier.weight(1f, fill = false)) {
                             Text(
                                 text = friend.displayName,
                                 style = MaterialTheme.typography.titleMedium,
@@ -565,34 +572,62 @@ fun ChatScreen(
                                     else -> formatLastSeenVi(friend.lastSeenAt)
                                 },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (!connectionActive) MaterialTheme.colorScheme.error else if (friendIsTyping) MaterialTheme.colorScheme.primary else if (friend.isOnline) Color(0xFF22C55E) else MaterialTheme.colorScheme.onSurfaceVariant
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = if (!connectionActive) zc.danger else if (friendIsTyping) zc.accentText else if (friend.isOnline) zc.online else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
                 },
                 actions = {
-                    IconButton(onClick = { showListenPicker = true }) {
-                        Text("🎧", fontSize = 18.sp)
-                    }
-                    IconButton(onClick = { searchQuery = if (searchQuery.isBlank()) " " else "" }) {
-                        Icon(imageVector = Icons.Rounded.Search, contentDescription = "Tìm trong cuộc trò chuyện")
-                    }
-                    IconButton(onClick = { showGallery = true }) { Icon(Icons.Rounded.PhotoLibrary, contentDescription = "Ảnh và tệp đã gửi") }
-                    IconButton(onClick = { editablePreferences = chatPreferences; showChatSettings = true }) {
-                        Icon(imageVector = Icons.Rounded.Settings, contentDescription = "Tùy chọn cuộc trò chuyện")
-                    }
                     IconButton(onClick = { onStartCall(false) }) {
-                        Icon(imageVector = Icons.Rounded.Call, contentDescription = "Gọi thoại", tint = MaterialTheme.colorScheme.primary)
+                        Icon(imageVector = Icons.Rounded.Call, contentDescription = "Gọi thoại", tint = zc.accentText)
                     }
                     IconButton(onClick = { onStartCall(true) }) {
-                        Icon(imageVector = Icons.Rounded.Videocam, contentDescription = "Gọi video", tint = MaterialTheme.colorScheme.primary)
+                        Icon(imageVector = Icons.Rounded.Videocam, contentDescription = "Gọi video", tint = zc.accentText)
+                    }
+                    Box {
+                        IconButton(onClick = { showChatMoreMenu = true }) {
+                            Icon(imageVector = Icons.Rounded.MoreVert, contentDescription = "Thêm tùy chọn")
+                        }
+                        DropdownMenu(
+                            expanded = showChatMoreMenu,
+                            onDismissRequest = { showChatMoreMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Nghe chung") },
+                                leadingIcon = { Text("🎧", fontSize = 16.sp) },
+                                onClick = { showChatMoreMenu = false; showListenPicker = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Trò chơi & Xem chung") },
+                                leadingIcon = { Text("🎮", fontSize = 16.sp) },
+                                onClick = { showChatMoreMenu = false; showActivityPicker = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Tìm tin nhắn") },
+                                leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                                onClick = { showChatMoreMenu = false; searchQuery = if (searchQuery.isBlank()) " " else "" }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Kho ảnh & tệp") },
+                                leadingIcon = { Icon(Icons.Rounded.PhotoLibrary, null) },
+                                onClick = { showChatMoreMenu = false; showGallery = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Cài đặt đoạn chat") },
+                                leadingIcon = { Icon(Icons.Rounded.Settings, null) },
+                                onClick = { showChatMoreMenu = false; editablePreferences = chatPreferences; showChatSettings = true }
+                            )
+                        }
                     }
                 }
             )
         },
         bottomBar = {
             Surface(
-                color = MaterialTheme.colorScheme.surface,
+                color = zc.glassSurfaceStrong,
+                border = BorderStroke(1.dp, zc.glassBorder),
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
@@ -824,14 +859,14 @@ fun ChatScreen(
                         OutlinedTextField(
                             value = inputText,
                             onValueChange = { inputText = it; onDraftChange(it); onTypingChanged(it.isNotBlank()) },
-                            placeholder = { Text("Nhắn tin trực tuyến...") },
+                            placeholder = { Text("Nhắn tin...") },
                             maxLines = 4,
-                            shape = RoundedCornerShape(22.dp),
+                            shape = RoundedCornerShape(999.dp),
                             colors = OutlinedTextFieldDefaults.colors(
-                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                unfocusedBorderColor = Color.Transparent,
-                                focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                                unfocusedContainerColor = zc.glassSurfaceAlt,
+                                focusedContainerColor = zc.glassSurfaceAlt,
+                                unfocusedBorderColor = zc.glassBorder,
+                                focusedBorderColor = zc.accentText.copy(alpha = 0.65f)
                             ),
                             modifier = Modifier.weight(1f)
                         )
@@ -843,7 +878,7 @@ fun ChatScreen(
                                 modifier = Modifier
                                     .size(44.dp)
                                     .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary)
+                                    .background(zc.accentBrush)
                                     .clickable {
                                         onSendText(inputText.trim(), replyMessage?.id)
                                         inputText = ""
@@ -857,7 +892,7 @@ fun ChatScreen(
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.Send,
                                     contentDescription = "Gửi",
-                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    tint = zc.onAccent,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -1830,9 +1865,13 @@ private fun MessageBubble(
     onLongPress: (Rect?) -> Unit,
     onDoubleTap: () -> Unit = {}
 ) {
+    val zc = com.zager.app.ui.theme.LocalZagerColors.current
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
-    val bubbleColor = if (isMe) myBubbleColor else MaterialTheme.colorScheme.surfaceVariant
-    val textColor = if (isMe) Color.White else MaterialTheme.colorScheme.onSurface
+    val bubbleColor = if (isMe) myBubbleColor else zc.bubbleOther
+    val isLightBubble = if (isMe) {
+        (0.299f * myBubbleColor.red + 0.587f * myBubbleColor.green + 0.114f * myBubbleColor.blue) > 0.55f
+    } else false
+    val textColor = if (isMe) (if (isLightBubble) Color(0xFF061318) else Color.White) else MaterialTheme.colorScheme.onSurface
     var bubbleBounds by remember { mutableStateOf<Rect?>(null) }
     var showHeartBurst by remember { mutableStateOf(false) }
     val heartScale by androidx.compose.animation.core.animateFloatAsState(

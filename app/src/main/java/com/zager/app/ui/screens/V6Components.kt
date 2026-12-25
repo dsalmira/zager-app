@@ -64,20 +64,11 @@ fun SoftGlassBackdrop(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val primary = MaterialTheme.colorScheme.primary
-    val bg = MaterialTheme.colorScheme.background
+    val zc = com.zager.app.ui.theme.LocalZagerColors.current
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        primary.copy(alpha = 0.13f),
-                        bg,
-                        Color(0xFF6366F1).copy(alpha = 0.08f)
-                    )
-                )
-            ),
+            .background(zc.backdropBrush),
         content = {
             CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
                 content()
@@ -92,13 +83,14 @@ fun SoftGlassCard(
     shape: RoundedCornerShape = RoundedCornerShape(20.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val zc = com.zager.app.ui.theme.LocalZagerColors.current
     Surface(
         modifier = modifier,
         shape = shape,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+        color = zc.glassSurface,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-        tonalElevation = 4.dp
+        border = BorderStroke(1.dp, zc.glassBorder),
+        tonalElevation = 0.dp
     ) {
         Column(content = content)
     }
@@ -109,29 +101,7 @@ fun SkeletonShimmerBox(
     modifier: Modifier = Modifier,
     shape: RoundedCornerShape = RoundedCornerShape(14.dp)
 ) {
-    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "shimmer")
-    val translate by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 900f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            animation = androidx.compose.animation.core.tween(1150, easing = androidx.compose.animation.core.LinearEasing),
-            repeatMode = androidx.compose.animation.core.RepeatMode.Restart
-        ),
-        label = "shimmer_x"
-    )
-    val base = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-    val highlight = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
-    Box(
-        modifier = modifier
-            .clip(shape)
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(base, highlight, base),
-                    start = androidx.compose.ui.geometry.Offset(translate - 350f, 0f),
-                    end = androidx.compose.ui.geometry.Offset(translate, 200f)
-                )
-            )
-    )
+    ZagerShimmerBox(modifier = modifier.clip(shape), cornerRadius = 0.dp)
 }
 
 @Composable
@@ -143,23 +113,11 @@ fun SoftGlassDialog(
     dismissButton: @Composable (() -> Unit)? = null,
     widthFraction: Float = 0.90f
 ) {
-    val isDark = MaterialTheme.colorScheme.surface.red < 0.5f
-    val glassGradient = if (isDark) {
-        Brush.verticalGradient(
-            listOf(
-                Color(0xFF1A2230).copy(alpha = 0.88f),
-                Color(0xFF10151E).copy(alpha = 0.92f)
-            )
-        )
-    } else {
-        Brush.verticalGradient(
-            listOf(
-                Color.White.copy(alpha = 0.88f),
-                Color(0xFFF1F5F9).copy(alpha = 0.92f)
-            )
-        )
-    }
-    val borderColor = if (isDark) Color.White.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.75f)
+    val zc = com.zager.app.ui.theme.LocalZagerColors.current
+    val glassGradient = Brush.verticalGradient(
+        listOf(zc.glassSurfaceStrong, zc.glassSurface)
+    )
+    val borderColor = zc.glassBorderStrong
 
     Dialog(
         onDismissRequest = onDismissRequest,
@@ -168,7 +126,7 @@ fun SoftGlassDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.36f))
+                .background(Color.Black.copy(alpha = if (zc.isDark) 0.56f else 0.36f))
                 .clickable(
                     interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                     indication = null,

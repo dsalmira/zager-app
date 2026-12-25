@@ -67,7 +67,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.zager.app.data.AccentPreset
 import com.zager.app.data.AppSettings
+import com.zager.app.data.ZagerThemeMode
 import com.zager.app.data.UserAccount
+import com.zager.app.ui.theme.LocalZagerColors
 import com.zager.app.data.StoredFileItem
 import com.zager.app.data.DeviceSession
 import com.zager.app.data.BlockedUser
@@ -87,6 +89,8 @@ fun SettingsScreen(
     onRemoveAvatar: () -> Unit = {},
     onBack: () -> Unit,
     onToggleDarkMode: (Boolean) -> Unit,
+    onSelectThemeMode: (ZagerThemeMode) -> Unit = { onToggleDarkMode(it.isDark) },
+    onOpenMyProfile: () -> Unit = {},
     onSelectAccent: (AccentPreset) -> Unit,
     onSelectChatFontSize: (String) -> Unit = {},
     onApproveQrLogin: suspend (String) -> Result<Unit> = { Result.failure(Exception("Chưa hỗ trợ")) },
@@ -150,6 +154,9 @@ fun SettingsScreen(
     val saveBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri -> uri?.let(onBackupExport) }
     val loadBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(onBackupImport) }
 
+    val zc = LocalZagerColors.current
+    val haptics = rememberZagerHaptics()
+
     SoftGlassBackdrop {
     Scaffold(
         containerColor = Color.Transparent,
@@ -158,15 +165,9 @@ fun SettingsScreen(
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = Color.Transparent,
-                    titleContentColor = MaterialTheme.colorScheme.onBackground,
-                    navigationIconContentColor = MaterialTheme.colorScheme.onBackground
+                    titleContentColor = MaterialTheme.colorScheme.onBackground
                 ),
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(imageVector = Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Quay lại")
-                    }
-                },
-                title = { Text("Cài đặt Zager", fontWeight = FontWeight.Bold) }
+                title = { Text("Cá nhân", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold) }
             )
         }
     ) { innerPadding ->
@@ -175,38 +176,73 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 112.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            SoftGlassCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+            androidx.compose.material3.Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                color = Color.Transparent,
+                border = androidx.compose.foundation.BorderStroke(1.dp, zc.accent.copy(alpha = 0.30f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            androidx.compose.ui.graphics.Brush.linearGradient(
+                                listOf(zc.accentSoft, zc.glassSurface)
+                            )
+                        )
+                        .padding(16.dp)
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(modifier = Modifier.clickable { pickAvatarLauncher.launch(arrayOf("image/*")) }) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .border(2.dp, zc.accentBrush, CircleShape)
+                                .padding(3.dp)
+                                .clickable { pickAvatarLauncher.launch(arrayOf("image/*")) }
+                        ) {
                             AvatarBadge(
                                 name = currentUser.displayName,
                                 color = Color(currentUser.avatarColor),
-                                sizeDp = 56,
+                                sizeDp = 58,
                                 avatarUrl = currentUser.avatarFileId?.let(resolveFileUrl)
                             )
                         }
                         Spacer(modifier = Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(currentUser.displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text("@${currentUser.username}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                            Text(currentUser.bio.ifBlank { "Đang sử dụng Zager" }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(currentUser.displayName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Text("@${currentUser.username}", style = MaterialTheme.typography.bodySmall, color = zc.accentText)
+                            Text(currentUser.bio.ifBlank { "Đang sử dụng Zager v14" }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { pickAvatarLauncher.launch(arrayOf("image/*")) }, modifier = Modifier.weight(1f)) {
-                            Text("Đổi ảnh đại diện")
+                        ZagerGradientButton(
+                            text = "Tường cá nhân",
+                            onClick = onOpenMyProfile,
+                            height = 40.dp,
+                            cornerRadius = 999.dp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = { pickAvatarLauncher.launch(arrayOf("image/*")) },
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.height(40.dp)
+                        ) {
+                            Text("Đổi ảnh")
                         }
                         if (!currentUser.avatarFileId.isNullOrBlank()) {
-                            OutlinedButton(onClick = onRemoveAvatar) {
-                                Text("Xóa ảnh")
+                            OutlinedButton(
+                                onClick = onRemoveAvatar,
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.height(40.dp)
+                            ) {
+                                Text("Xóa")
                             }
                         }
                     }
@@ -277,13 +313,34 @@ fun SettingsScreen(
             SoftGlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text("Giao diện & Màu chủ đạo", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Spacer(modifier = Modifier.height(12.dp))
-                    SettingSwitchRow(
-                        title = "Chế độ tối (Dark Mode)",
-                        subtitle = "Giao diện tối giản bảo vệ mắt",
-                        checked = settings.darkMode,
-                        onCheckedChange = onToggleDarkMode
-                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text("Chế độ nền", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ZagerThemeMode.entries.forEach { mode ->
+                            val selected = settings.themeMode == mode
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (selected) zc.accentBrush else androidx.compose.ui.graphics.SolidColor(zc.glassSurfaceAlt))
+                                    .border(1.dp, if (selected) Color.Transparent else zc.glassBorder, RoundedCornerShape(14.dp))
+                                    .clickable { haptics.tap(); onSelectThemeMode(mode) }
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = mode.labelVi,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (selected) zc.onAccent else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
                     Spacer(modifier = Modifier.height(14.dp))
                     Text("Màu chủ đạo: ${settings.accentPreset.labelVi}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(modifier = Modifier.height(10.dp))
@@ -294,13 +351,17 @@ fun SettingsScreen(
                                 modifier = Modifier
                                     .size(40.dp)
                                     .clip(CircleShape)
-                                    .background(Color(preset.colorHex))
+                                    .background(
+                                        androidx.compose.ui.graphics.Brush.linearGradient(
+                                            listOf(Color(preset.colorHex), Color(preset.gradientEndHex))
+                                        )
+                                    )
                                     .then(if (selected) Modifier.border(2.5.dp, MaterialTheme.colorScheme.onSurface, CircleShape) else Modifier)
-                                    .clickable { onSelectAccent(preset) },
+                                    .clickable { haptics.tap(); onSelectAccent(preset) },
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (selected) {
-                                    Icon(imageVector = Icons.Rounded.Check, contentDescription = preset.labelVi, tint = Color(0xFF071014), modifier = Modifier.size(18.dp))
+                                    Icon(imageVector = Icons.Rounded.Check, contentDescription = preset.labelVi, tint = Color(0xFF061318), modifier = Modifier.size(18.dp))
                                 }
                             }
                         }

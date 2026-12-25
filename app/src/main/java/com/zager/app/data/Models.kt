@@ -11,17 +11,36 @@ enum class MessageType {
     GAME_RESULT
 }
 
+enum class ZagerThemeMode(
+    val key: String,
+    val labelVi: String
+) {
+    DARK_NAVY("navy", "Tối Navy"),
+    OLED_BLACK("oled", "OLED Đen"),
+    LIGHT("light", "Sáng");
+
+    val isDark: Boolean get() = this != LIGHT
+
+    companion object {
+        fun fromKey(key: String?, fallbackDark: Boolean = true): ZagerThemeMode =
+            entries.firstOrNull { it.key == key }
+                ?: if (fallbackDark) DARK_NAVY else LIGHT
+    }
+}
+
 enum class AccentPreset(
     val key: String,
     val labelVi: String,
-    val colorHex: Long
+    val colorHex: Long,
+    val gradientEndHex: Long,
+    val lightTextHex: Long
 ) {
-    CYAN("cyan", "Xanh Ngọc", 0xFF22D3EE),
-    VIOLET("violet", "Tím Khói", 0xFFA78BFA),
-    EMERALD("emerald", "Xanh Lá", 0xFF34D399),
-    AMBER("amber", "Hổ Phách", 0xFFFBBF24),
-    ROSE("rose", "Hồng San Hô", 0xFFFB7185),
-    BLUE("blue", "Xanh Dương", 0xFF60A5FA);
+    CYAN("cyan", "Xanh Ngọc", 0xFF22D3EE, 0xFF3B82F6, 0xFF0E7490),
+    VIOLET("violet", "Tím Khói", 0xFFA78BFA, 0xFFEC4899, 0xFF6D28D9),
+    EMERALD("emerald", "Xanh Lá", 0xFF34D399, 0xFF06B6D4, 0xFF047857),
+    AMBER("amber", "Hổ Phách", 0xFFFBBF24, 0xFFF97316, 0xFFB45309),
+    ROSE("rose", "Hồng San Hô", 0xFFFB7185, 0xFFA855F7, 0xFFBE123C),
+    BLUE("blue", "Xanh Dương", 0xFF60A5FA, 0xFF22D3EE, 0xFF1D4ED8);
 
     companion object {
         fun fromKey(key: String?): AccentPreset =

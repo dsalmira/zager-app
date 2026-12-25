@@ -1,6 +1,7 @@
 package com.zager.app.ui.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
@@ -14,6 +15,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,28 +61,47 @@ fun GroupsScreen(
                 ),
                 title = { Text("Nhóm chat (${groups.size})", fontWeight = FontWeight.Bold) },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Quay lại") } },
-                actions = { IconButton(onClick = { creating = true }) { Icon(Icons.Rounded.GroupAdd, contentDescription = "Tạo nhóm") } }
+                actions = {
+                    Box(
+                        modifier = Modifier
+                            .padding(end = 10.dp)
+                            .size(38.dp)
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            .background(com.zager.app.ui.theme.LocalZagerColors.current.accentBrush)
+                            .clickable { creating = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.GroupAdd, contentDescription = "Tạo nhóm", tint = com.zager.app.ui.theme.LocalZagerColors.current.onAccent, modifier = Modifier.size(20.dp))
+                    }
+                }
             )
-        },
-        floatingActionButton = { FloatingActionButton(onClick = { creating = true }) { Icon(Icons.Rounded.GroupAdd, contentDescription = "Tạo nhóm") } }
+        }
     ) { padding ->
         if (groups.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                Text("Chưa có nhóm. Tạo nhóm và chọn bạn bè để bắt đầu.")
+                ZagerEmptyState(
+                    emoji = "👥",
+                    title = "Chưa có nhóm chat",
+                    subtitle = "Tạo nhóm và chọn bạn bè để trò chuyện, xem chung và chơi đố vui cùng nhau.",
+                    actionLabel = "Tạo nhóm mới",
+                    onAction = { creating = true }
+                )
             }
         } else {
             LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(12.dp)) {
                 items(groups, key = { it.id }) { group ->
+                    val zc = com.zager.app.ui.theme.LocalZagerColors.current
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 5.dp)
+                            .padding(vertical = 4.dp)
                             .combinedClickable(
                                 onClick = { onSelectGroup(group) },
                                 onLongClick = { actionGroup = group }
                             ),
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface
+                        shape = RoundedCornerShape(20.dp),
+                        color = zc.glassSurface,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, zc.glassBorder)
                     ) {
                         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                             AvatarBadge(

@@ -9,6 +9,7 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -415,12 +416,19 @@ fun GroupChatScreen(
 
     val bubbleAccent = group.accentColor?.let { Color(it) } ?: MaterialTheme.colorScheme.primary
 
+    val zc = com.zager.app.ui.theme.LocalZagerColors.current
+    var showGroupMoreMenu by remember { mutableStateOf(false) }
+
     Scaffold(
-        modifier = if (actionMessage != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-            Modifier.blur(14.dp)
-        } else Modifier,
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = zc.glassSurfaceStrong,
+                    titleContentColor = MaterialTheme.colorScheme.onSurface,
+                    navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
+                    actionIconContentColor = MaterialTheme.colorScheme.onSurface
+                ),
                 title = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -428,14 +436,15 @@ fun GroupChatScreen(
                     ) {
                         AvatarBadge(
                             name = group.name,
-                            color = Color(0xFF0EA5E9),
-                            sizeDp = 36,
+                            color = Color(0xFFA78BFA),
+                            sizeDp = 38,
                             avatarUrl = group.avatarFileId?.let(resolveFileUrl)
                         )
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f, fill = false)) {
                             Text(
                                 group.name,
+                                style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -443,6 +452,8 @@ fun GroupChatScreen(
                             Text(
                                 "${group.members.size} thành viên",
                                 style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -454,32 +465,57 @@ fun GroupChatScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = { showListenPicker = true }) {
-                        Text("🎧", fontSize = 18.sp)
+                    IconButton(onClick = { showActivityPicker = true }) {
+                        Text("🎮", fontSize = 18.sp)
                     }
-                    IconButton(onClick = { showSearch = !showSearch; if (!showSearch) searchQuery = "" }) {
-                        Icon(Icons.Rounded.Search, contentDescription = "Tìm tin nhắn")
-                    }
-                    IconButton(onClick = { showGallery = true }) {
-                        Icon(Icons.Rounded.PhotoLibrary, contentDescription = "Kho ảnh & tệp")
-                    }
-                    IconButton(onClick = { showMembers = true }) {
-                        Icon(Icons.Rounded.Group, contentDescription = "Thành viên")
-                    }
-                    IconButton(onClick = { showSettings = true }) {
-                        Icon(Icons.Rounded.Settings, contentDescription = "Cài đặt nhóm")
+                    Box {
+                        IconButton(onClick = { showGroupMoreMenu = true }) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = "Thêm tùy chọn")
+                        }
+                        DropdownMenu(
+                            expanded = showGroupMoreMenu,
+                            onDismissRequest = { showGroupMoreMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Nghe chung") },
+                                leadingIcon = { Text("🎧", fontSize = 16.sp) },
+                                onClick = { showGroupMoreMenu = false; showListenPicker = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Tìm tin nhắn") },
+                                leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                                onClick = { showGroupMoreMenu = false; showSearch = !showSearch; if (!showSearch) searchQuery = "" }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Kho ảnh & tệp") },
+                                leadingIcon = { Icon(Icons.Rounded.PhotoLibrary, null) },
+                                onClick = { showGroupMoreMenu = false; showGallery = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Thành viên (${group.members.size})") },
+                                leadingIcon = { Icon(Icons.Rounded.Group, null) },
+                                onClick = { showGroupMoreMenu = false; showMembers = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Cài đặt nhóm") },
+                                leadingIcon = { Icon(Icons.Rounded.Settings, null) },
+                                onClick = { showGroupMoreMenu = false; showSettings = true }
+                            )
+                        }
                     }
                 }
             )
         },
         bottomBar = {
-            Column(
+            Surface(
+                color = zc.glassSurfaceStrong,
+                border = BorderStroke(1.dp, zc.glassBorder),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
                     .navigationBarsPadding()
                     .imePadding()
             ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 if (uploadProgress != null) {
                     LinearProgressIndicator(progress = { uploadProgress }, modifier = Modifier.fillMaxWidth())
                     if (!transferStatusText.isNullOrBlank()) {
@@ -660,7 +696,13 @@ fun GroupChatScreen(
                             modifier = Modifier.weight(1f),
                             placeholder = { Text("Nhắn trong ${group.name}") },
                             maxLines = 4,
-                            shape = RoundedCornerShape(24.dp)
+                            shape = RoundedCornerShape(999.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                unfocusedContainerColor = zc.glassSurfaceAlt,
+                                focusedContainerColor = zc.glassSurfaceAlt,
+                                unfocusedBorderColor = zc.glassBorder,
+                                focusedBorderColor = zc.accentText.copy(alpha = 0.65f)
+                            )
                         )
                         if (text.isBlank()) {
                             IconButton(
@@ -689,6 +731,7 @@ fun GroupChatScreen(
                         }
                     }
                 }
+            }
             }
         }
     ) { padding ->

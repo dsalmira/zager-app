@@ -21,8 +21,10 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.AlertDialog
@@ -33,6 +35,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -45,7 +48,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -152,7 +158,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             }
             if (inBubble) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    ZagerOnlineApp(prefs = ZagerApp.prefs, api = ZagerApp.api, isInPip = isInPip)
+                    ZagerOnlineApp(prefs = ZagerApp.prefs, api = ZagerApp.api, isInPip = isInPip, isInBubble = true)
                     androidx.compose.material3.Surface(
                         onClick = {
                             val fid = ZagerApp.activeChatFriendId
@@ -252,7 +258,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 private fun ZagerOnlineApp(
     prefs: ZagerPreferences,
     api: ZagerApiClient,
-    isInPip: Boolean = false
+    isInPip: Boolean = false,
+    isInBubble: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1281,7 +1288,20 @@ private fun ZagerOnlineApp(
         }
     }
 
-    ZagerTheme(darkTheme = settings.darkMode, accentPreset = settings.accentPreset) {
+    val view = LocalView.current
+    SideEffect {
+        val window = (view.context as? android.app.Activity)?.window ?: return@SideEffect
+        val isDark = settings.themeMode.isDark
+        val controller = WindowCompat.getInsetsController(window, view)
+        controller.isAppearanceLightStatusBars = !isDark
+        controller.isAppearanceLightNavigationBars = !isDark
+    }
+
+    ZagerTheme(
+        darkTheme = settings.darkMode,
+        accentPreset = settings.accentPreset,
+        themeMode = settings.themeMode
+    ) {
         if (restoringSession) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
@@ -1476,6 +1496,17 @@ private fun ZagerOnlineApp(
             )
         }
 
+        val density = LocalDensity.current
+        val imeOpen = WindowInsets.ime.getBottom(density) > 0
+        val currentHomeTab = when (route) {
+            is ZagerRoute.Friends -> com.zager.app.ui.screens.ZagerHomeTab.INBOX
+            is ZagerRoute.Feed -> com.zager.app.ui.screens.ZagerHomeTab.FEED
+            is ZagerRoute.CallHistory -> com.zager.app.ui.screens.ZagerHomeTab.CALLS
+            is ZagerRoute.Settings -> com.zager.app.ui.screens.ZagerHomeTab.PROFILE
+            else -> null
+        }
+
+        Box(modifier = Modifier.fillMaxSize()) {
         AnimatedContent(
             targetState = route,
             label = "route_transition",
@@ -2551,6 +2582,8 @@ private fun ZagerOnlineApp(
                     },
                     onBack = { route = ZagerRoute.Friends },
                     onToggleDarkMode = { prefs.setDarkMode(it) },
+                    onSelectThemeMode = { prefs.setThemeMode(it) },
+                    onOpenMyProfile = { openUserProfile(user.id, ZagerRoute.Settings) },
                     onSelectAccent = { prefs.setAccentPreset(it) },
                     onSelectChatFontSize = { prefs.setChatFontSize(it) },
                     onToggleNotifications = { enabled ->
@@ -2878,6 +2911,46 @@ private fun ZagerOnlineApp(
                     }
                 )
             }
+        }
+        }
+
+        if (currentHomeTab != null && !isInBubble && !isInPip && !imeOpen) {
+            com.zager.app.ui.screens.ZagerFloatingBottomBar(
+                selectedTab = currentHomeTab,
+                unreadInboxCount = friends.sumOf { it.unreadCount },
+                missedCallCount = callHistory.count {
+                    it.direction.equals("INCOMING", ignoreCase = true) &&
+                        !it.outcome.equals("COMPLETED", ignoreCase = true)
+                },
+                onSelectTab = { tab ->
+                    when (tab) {
+                        com.zager.app.ui.screens.ZagerHomeTab.INBOX -> route = ZagerRoute.Friends
+                        com.zager.app.ui.screens.ZagerHomeTab.FEED -> {
+                            route = ZagerRoute.Feed
+                            if (feedPosts.isEmpty()) {
+                                feedLoading = true
+                                scope.launch {
+                                    api.getFeed(ZagerPreferences.DEFAULT_SERVER_URL, token).onSuccess { feedPosts = it }
+                                    feedLoading = false
+                                }
+                            }
+                        }
+                        com.zager.app.ui.screens.ZagerHomeTab.CALLS -> {
+                            route = ZagerRoute.CallHistory
+                            scope.launch {
+                                api.getCallHistory(ZagerPreferences.DEFAULT_SERVER_URL, token).onSuccess { callHistory = it }
+                            }
+                        }
+                        com.zager.app.ui.screens.ZagerHomeTab.PROFILE -> {
+                            route = ZagerRoute.Settings
+                            scope.launch {
+                                api.getPrivacy(ZagerPreferences.DEFAULT_SERVER_URL, token).onSuccess { privacySettings = it }
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
         }
         }
 

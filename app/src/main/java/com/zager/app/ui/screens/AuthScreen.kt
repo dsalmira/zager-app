@@ -68,74 +68,49 @@ fun AuthScreen(
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                androidx.compose.ui.graphics.Brush.verticalGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                        MaterialTheme.colorScheme.background,
-                        MaterialTheme.colorScheme.background
-                    )
-                )
-            )
-    ) {
+    val zc = com.zager.app.ui.theme.LocalZagerColors.current
+    SoftGlassBackdrop {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 28.dp),
-            verticalArrangement = Arrangement.Center
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(bottom = 22.dp)
+            ) {
+                ZagerBrandMark(size = 68.dp)
+                Text(
+                    text = "Zager",
+                    style = MaterialTheme.typography.displaySmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Text(
+                    text = "Trò chuyện · Xem chung · Nghe chung tức thì",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                tonalElevation = 6.dp,
-                shadowElevation = 10.dp,
+                shape = RoundedCornerShape(28.dp),
+                color = zc.glassSurface,
+                tonalElevation = 0.dp,
+                shadowElevation = if (zc.isDark) 0.dp else 12.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .border(
                         width = 1.dp,
-                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-                        shape = RoundedCornerShape(24.dp)
+                        color = zc.glassBorderStrong,
+                        shape = RoundedCornerShape(28.dp)
                     )
             ) {
                 Column(modifier = Modifier.padding(20.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(52.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(MaterialTheme.colorScheme.primary),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Z",
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                fontSize = 28.sp,
-                                fontWeight = FontWeight.Black
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = "Zager",
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "Nhắn tin, gọi video HD & gửi tệp P2P không giới hạn",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-            Spacer(modifier = Modifier.height(26.dp))
 
             Row(
                 modifier = Modifier
@@ -266,7 +241,8 @@ fun AuthScreen(
 
             Spacer(modifier = Modifier.height(22.dp))
 
-            Button(
+            ZagerGradientButton(
+                text = if (isLoading) "Đang xử lý..." else if (isRegisterMode) "Tạo tài khoản Zager" else "Đăng nhập",
                 enabled = !isLoading,
                 onClick = {
                     scope.launch {
@@ -280,29 +256,19 @@ fun AuthScreen(
                         isLoading = false
                     }
                 },
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-            ) {
-                if (isLoading) {
-                    CircularProgressIndicator(
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(22.dp)
-                    )
-                } else {
-                    Text(
-                        text = if (isRegisterMode) "Tạo tài khoản Zager" else "Đăng nhập",
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.sp
-                    )
-                }
-            }
+                modifier = Modifier.fillMaxWidth(),
+                height = 52.dp,
+                cornerRadius = 16.dp,
+                leading = if (isLoading) {
+                    {
+                        CircularProgressIndicator(
+                            color = zc.onAccent,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                } else null
+            )
                 }
             }
         }

@@ -49,15 +49,18 @@ fun FeedScreen(
     var activeCommentPost by remember { mutableStateOf<FeedPost?>(null) }
     var pendingDeletePost by remember { mutableStateOf<FeedPost?>(null) }
 
+    val zc = com.zager.app.ui.theme.LocalZagerColors.current
+    SoftGlassBackdrop {
     Scaffold(
+        containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             TopAppBar(
-                title = { Text("Bảng tin bạn bè", fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Quay lại")
-                    }
-                }
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = Color.Transparent,
+                    titleContentColor = MaterialTheme.colorScheme.onBackground
+                ),
+                title = { Text("Bảng tin", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold) }
             )
         }
     ) { padding ->
@@ -79,29 +82,30 @@ fun FeedScreen(
                         repeat(3) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    SkeletonBox(Modifier.size(40.dp), cornerRadius = 20.dp)
+                                    ZagerShimmerBox(Modifier.size(40.dp), cornerRadius = 20.dp)
                                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        SkeletonBox(Modifier.width(140.dp).height(14.dp))
-                                        SkeletonBox(Modifier.width(90.dp).height(10.dp))
+                                        ZagerShimmerBox(Modifier.width(140.dp).height(14.dp))
+                                        ZagerShimmerBox(Modifier.width(90.dp).height(10.dp))
                                     }
                                 }
-                                SkeletonBox(Modifier.fillMaxWidth().height(210.dp), cornerRadius = 18.dp)
+                                ZagerShimmerBox(Modifier.fillMaxWidth().height(210.dp), cornerRadius = 20.dp)
                             }
                         }
                     }
                 }
                 posts.isEmpty() -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("📰 Chưa có bài đăng nào", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            Text("Khi bạn bè đăng ảnh/video lên Trang chủ, bài sẽ xuất hiện ở đây.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                        ZagerEmptyState(
+                            emoji = "📰",
+                            title = "Chưa có bài đăng nào",
+                            subtitle = "Khi bạn bè đăng ảnh hoặc video lên tường cá nhân, bài sẽ xuất hiện ở đây."
+                        )
                     }
                 }
                 else -> {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(14.dp),
+                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 112.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         items(posts, key = { it.id }) { post ->
@@ -109,9 +113,9 @@ fun FeedScreen(
                             val mediaUrl = resolveFileUrl(post.fileId)
                             val thumbUrl = post.thumbFileId?.let(resolveFileUrl)
                             Surface(
-                                shape = RoundedCornerShape(22.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                                shape = RoundedCornerShape(24.dp),
+                                color = zc.glassSurface,
+                                border = BorderStroke(1.dp, zc.glassBorder),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -316,5 +320,6 @@ fun FeedScreen(
         } else {
             FullscreenImageViewerDialog(imageUrl = url, fileName = "Ảnh bảng tin", onDownload = {}, onDismiss = { fullscreenMedia = null })
         }
+    }
     }
 }

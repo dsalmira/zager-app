@@ -11,6 +11,7 @@ import java.security.SecureRandom
 
 data class AppSettings(
     val darkMode: Boolean = true,
+    val themeMode: ZagerThemeMode = ZagerThemeMode.DARK_NAVY,
     val accentPreset: AccentPreset = AccentPreset.CYAN,
     val notificationsEnabled: Boolean = true,
     val serverUrl: String = ZagerPreferences.DEFAULT_SERVER_URL,
@@ -24,8 +25,11 @@ class ZagerPreferences(context: Context) {
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
     private fun loadSettings(): AppSettings {
+        val fallbackDark = prefs.getBoolean(KEY_DARK_MODE, true)
+        val mode = ZagerThemeMode.fromKey(prefs.getString(KEY_THEME_MODE, null), fallbackDark)
         return AppSettings(
-            darkMode = prefs.getBoolean(KEY_DARK_MODE, true),
+            darkMode = mode.isDark,
+            themeMode = mode,
             accentPreset = AccentPreset.fromKey(prefs.getString(KEY_ACCENT, AccentPreset.CYAN.key)),
             notificationsEnabled = prefs.getBoolean(KEY_NOTIFICATIONS, true),
             serverUrl = DEFAULT_SERVER_URL,
@@ -33,9 +37,21 @@ class ZagerPreferences(context: Context) {
         )
     }
 
+    fun setThemeMode(mode: ZagerThemeMode) {
+        prefs.edit()
+            .putString(KEY_THEME_MODE, mode.key)
+            .putBoolean(KEY_DARK_MODE, mode.isDark)
+            .apply()
+        _settings.value = _settings.value.copy(themeMode = mode, darkMode = mode.isDark)
+    }
+
     fun setDarkMode(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_DARK_MODE, enabled).apply()
-        _settings.value = _settings.value.copy(darkMode = enabled)
+        val nextMode = if (enabled) {
+            if (_settings.value.themeMode == ZagerThemeMode.OLED_BLACK) ZagerThemeMode.OLED_BLACK else ZagerThemeMode.DARK_NAVY
+        } else {
+            ZagerThemeMode.LIGHT
+        }
+        setThemeMode(nextMode)
     }
 
     fun setAccentPreset(preset: AccentPreset) {
@@ -271,6 +287,7 @@ class ZagerPreferences(context: Context) {
     companion object {
         const val DEFAULT_SERVER_URL = "https://zager-server.24hpage.workers.dev"
         private const val KEY_DARK_MODE = "dark_mode"
+        private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_ACCENT = "accent_key"
         private const val KEY_NOTIFICATIONS = "notifications_enabled"
         private const val KEY_AUTH_TOKEN = "auth_token"

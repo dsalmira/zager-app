@@ -1,5 +1,6 @@
 package com.zager.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Call
@@ -31,6 +33,7 @@ import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import com.zager.app.ui.theme.LocalZagerColors
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -152,7 +155,9 @@ fun FriendsScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var addDialogInitialUsername by remember { mutableStateOf("") }
     var unreadOnly by remember { mutableStateOf(false) }
+    var groupsOnly by remember { mutableStateOf(false) }
     var attachmentsOnly by remember { mutableStateOf(false) }
+    var showPlusMenu by remember { mutableStateOf(false) }
     var activeFolderId by remember { mutableStateOf<String?>(null) }
     var showCreateFolder by remember { mutableStateOf(false) }
     var messageResults by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
@@ -180,7 +185,8 @@ fun FriendsScreen(
 
     val mediaTypes = remember { setOf(MessageType.IMAGE, MessageType.VIDEO, MessageType.AUDIO, MessageType.FILE) }
     val activeFolder = remember(folders, activeFolderId) { folders.firstOrNull { it.id == activeFolderId } }
-    val filteredFriends = remember(friends, searchQuery, unreadOnly, attachmentsOnly, activeFolder) {
+    val filteredFriends = remember(friends, searchQuery, unreadOnly, groupsOnly, attachmentsOnly, activeFolder) {
+        if (groupsOnly) return@remember emptyList()
         val q = searchQuery.trim()
         val matching = if (q.isEmpty()) friends
         else friends.filter {
@@ -209,6 +215,9 @@ fun FriendsScreen(
 
     var confirmDeleteFolder by remember { mutableStateOf<com.zager.app.data.ChatFolder?>(null) }
 
+    val zc = LocalZagerColors.current
+    val haptics = rememberZagerHaptics()
+
     SoftGlassBackdrop {
     Scaffold(
         containerColor = Color.Transparent,
@@ -223,77 +232,84 @@ fun FriendsScreen(
                 title = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.clickable { onOpenMyProfile() }
                     ) {
-                        AvatarBadge(
-                            name = currentUser.displayName,
-                            color = Color(currentUser.avatarColor),
-                            sizeDp = 36,
-                            avatarUrl = currentUser.avatarFileId?.let(resolveFileUrl)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
+                        ZagerBrandMark(size = 30.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
                             Text(
                                 text = "Zager",
-                                style = MaterialTheme.typography.titleLarge,
+                                style = MaterialTheme.typography.headlineMedium,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1
                             )
-                            Text(
-                                text = if (wsConnected) "@${currentUser.username} • Trực tuyến"
-                                else "@${currentUser.username} • Đang kết nối...",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (wsConnected) Color(0xFF22C55E) else MaterialTheme.colorScheme.error,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (wsConnected) zc.online else zc.danger)
                             )
                         }
                     }
                 },
                 actions = {
-                    IconButton(onClick = onOpenCallHistory, modifier = Modifier.size(36.dp)) { Icon(Icons.Rounded.Call, contentDescription = "Lịch sử cuộc gọi", modifier = Modifier.size(20.dp)) }
-                    IconButton(onClick = onOpenGroups, modifier = Modifier.size(36.dp)) { Icon(Icons.Rounded.Group, contentDescription = "Nhóm chat", modifier = Modifier.size(20.dp)) }
-                    IconButton(onClick = onRefresh, modifier = Modifier.size(36.dp)) {
-                        Icon(imageVector = Icons.Rounded.Refresh, contentDescription = "Làm mới", modifier = Modifier.size(20.dp))
-                    }
-                    IconButton(onClick = onOpenReminders, modifier = Modifier.size(36.dp)) {
-                        Box(modifier = Modifier.size(28.dp), contentAlignment = Alignment.Center) {
-                            Icon(imageVector = Icons.Rounded.Notifications, contentDescription = "Thông báo", modifier = Modifier.size(20.dp))
-                            if (unreadNotifCount > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFFEF4444))
-                                        .padding(horizontal = 4.dp, vertical = 0.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = if (unreadNotifCount > 99) "99+" else unreadNotifCount.toString(),
-                                        color = Color.White,
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        lineHeight = 11.sp
-                                    )
-                                }
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(zc.glassSurface)
+                            .border(1.dp, zc.glassBorder, CircleShape)
+                            .clickable { haptics.tap(); onOpenReminders() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Notifications,
+                            contentDescription = "Thông báo",
+                            modifier = Modifier.size(19.dp),
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (unreadNotifCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 4.dp, end = 4.dp)
+                                    .clip(CircleShape)
+                                    .background(zc.danger)
+                                    .padding(horizontal = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (unreadNotifCount > 99) "99+" else unreadNotifCount.toString(),
+                                    color = Color.White,
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = 10.sp
+                                )
                             }
                         }
                     }
-                    IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
-                        Icon(imageVector = Icons.Rounded.Settings, contentDescription = "Cài đặt", modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .padding(end = 12.dp)
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(zc.accentBrush)
+                            .clickable { haptics.tap(); showPlusMenu = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "Thêm bạn hoặc tạo nhóm",
+                            tint = zc.onAccent,
+                            modifier = Modifier.size(21.dp)
+                        )
                     }
                 }
             )
-        },
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = { addDialogInitialUsername = ""; showAddDialog = true },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Icon(imageVector = Icons.Rounded.PersonAdd, contentDescription = "Tìm & kết bạn")
-            }
         }
     ) { innerPadding ->
         var pullRefreshing by remember { mutableStateOf(false) }
@@ -312,26 +328,15 @@ fun FriendsScreen(
         ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 88.dp)
+            contentPadding = PaddingValues(bottom = 112.dp)
         ) {
             item(key = "main_header") {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
+                    ZagerPillSearchBar(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        placeholder = { Text("Tìm bạn bè, nhóm hoặc tin nhắn...") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        singleLine = true,
-                        shape = SoftGlassFieldShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                        placeholder = "Tìm bạn bè, nhóm hoặc tin nhắn...",
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                     )
 
                     NotesStripRow(
@@ -350,40 +355,42 @@ fun FriendsScreen(
                         onOpenFriendChat = { uid -> friends.firstOrNull { it.id == uid }?.let(onSelectFriend) }
                     )
 
-                    SoftGlassCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
-                            .springPress { onOpenFeed() },
-                        shape = RoundedCornerShape(16.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text("📰", fontSize = 18.sp)
-                            Column {
-                                Text("Bảng tin", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
-                                Text("Bài mới bạn bè", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                            }
-                        }
-                    }
-
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        FilterChip(selected = !unreadOnly && !attachmentsOnly && activeFolderId == null, onClick = { unreadOnly = false; attachmentsOnly = false; activeFolderId = null }, label = { Text("Tất cả") })
-                        FilterChip(selected = unreadOnly, onClick = { unreadOnly = !unreadOnly }, label = { Text("Chưa đọc") })
-                        FilterChip(selected = attachmentsOnly, onClick = { attachmentsOnly = !attachmentsOnly }, label = { Text("Có tệp") })
+                        FilterChip(
+                            selected = !unreadOnly && !groupsOnly && !attachmentsOnly && activeFolderId == null,
+                            onClick = { unreadOnly = false; groupsOnly = false; attachmentsOnly = false; activeFolderId = null },
+                            shape = RoundedCornerShape(999.dp),
+                            label = { Text("Tất cả") }
+                        )
+                        FilterChip(
+                            selected = unreadOnly,
+                            onClick = { unreadOnly = !unreadOnly; if (unreadOnly) groupsOnly = false },
+                            shape = RoundedCornerShape(999.dp),
+                            label = { Text("Chưa đọc") }
+                        )
+                        FilterChip(
+                            selected = groupsOnly,
+                            onClick = { groupsOnly = !groupsOnly; if (groupsOnly) unreadOnly = false },
+                            shape = RoundedCornerShape(999.dp),
+                            label = { Text("Nhóm") }
+                        )
+                        FilterChip(
+                            selected = attachmentsOnly,
+                            onClick = { attachmentsOnly = !attachmentsOnly },
+                            shape = RoundedCornerShape(999.dp),
+                            label = { Text("Có tệp") }
+                        )
                         folders.forEach { fld ->
                             FilterChip(
                                 selected = activeFolderId == fld.id,
                                 onClick = { activeFolderId = if (activeFolderId == fld.id) null else fld.id },
+                                shape = RoundedCornerShape(999.dp),
                                 label = { Text("📂 ${fld.name}") },
                                 trailingIcon = {
                                     Text(
@@ -398,7 +405,12 @@ fun FriendsScreen(
                                 }
                             )
                         }
-                        FilterChip(selected = false, onClick = { showCreateFolder = true }, label = { Text("+ Thư mục") })
+                        FilterChip(
+                            selected = false,
+                            onClick = { showCreateFolder = true },
+                            shape = RoundedCornerShape(999.dp),
+                            label = { Text("+ Thư mục") }
+                        )
                     }
                 }
             }
@@ -487,18 +499,13 @@ fun FriendsScreen(
                 }
                 if (conversations.isEmpty()) {
                     item(key = "empty_all_conv") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 24.dp, vertical = 48.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Chưa có cuộc trò chuyện nào.\nNhấn nút + ở góc dưới để tìm @username kết bạn hoặc bấm biểu tượng Nhóm để tạo nhóm.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        }
+                        ZagerEmptyState(
+                            emoji = "💬",
+                            title = "Chưa có cuộc trò chuyện",
+                            subtitle = "Nhấn nút + ở góc trên để tìm @username kết bạn hoặc mở Nhóm chat.",
+                            actionLabel = "Thêm bạn bè",
+                            onAction = { addDialogInitialUsername = ""; showAddDialog = true }
+                        )
                     }
                 } else {
                     items(conversations, key = { it.key }) { item ->
@@ -518,10 +525,6 @@ fun FriendsScreen(
                                 onLongClick = { actionGroup = item.group }
                             )
                         }
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
-                            modifier = Modifier.padding(start = 78.dp, end = 16.dp)
-                        )
                     }
                 }
             }
@@ -693,6 +696,65 @@ fun FriendsScreen(
         )
     }
 
+    if (showPlusMenu) {
+        SoftGlassDialog(
+            onDismissRequest = { showPlusMenu = false },
+            title = { Text("Bắt đầu mới") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = zc.glassSurfaceAlt,
+                        border = BorderStroke(1.dp, zc.glassBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                showPlusMenu = false
+                                addDialogInitialUsername = ""
+                                showAddDialog = true
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(Icons.Rounded.PersonAdd, null, tint = zc.accentText)
+                            Column {
+                                Text("Tìm & kết bạn", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text("Kết nối qua @username", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = zc.glassSurfaceAlt,
+                        border = BorderStroke(1.dp, zc.glassBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                showPlusMenu = false
+                                onOpenGroups()
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(Icons.Rounded.Group, null, tint = zc.accentText)
+                            Column {
+                                Text("Nhóm chat & Tạo nhóm", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text("Quản lý hoặc lập nhóm mới", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showPlusMenu = false }) { Text("Đóng") } }
+        )
+    }
+
     if (showAddDialog) {
         SearchAndAddFriendDialog(
             onDismiss = { showAddDialog = false },
@@ -715,28 +777,38 @@ private fun FriendRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
+    val zc = LocalZagerColors.current
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 3.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        shape = RoundedCornerShape(20.dp),
+        color = if (friend.pinned || friend.unreadCount > 0) zc.glassSurface else Color.Transparent,
+        border = if (friend.pinned || friend.unreadCount > 0) BorderStroke(1.dp, zc.glassBorder) else null
+    ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+            .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box {
-            AvatarBadge(name = friend.displayName, color = Color(friend.avatarColor), sizeDp = 50, avatarUrl = avatarUrl)
+            AvatarBadge(name = friend.displayName, color = Color(friend.avatarColor), sizeDp = 48, avatarUrl = avatarUrl)
             if (friend.isOnline) {
                 Box(
                     modifier = Modifier
                         .size(13.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF22C55E))
+                        .background(zc.online)
                         .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
                         .align(Alignment.BottomEnd)
                 )
             }
         }
 
-        Spacer(modifier = Modifier.width(14.dp))
+        Spacer(modifier = Modifier.width(12.dp))
 
         Column(modifier = Modifier.weight(1f)) {
             Row(
@@ -747,7 +819,7 @@ private fun FriendRow(
                 Text(
                     text = (if (friend.pinned) "📌 " else "") + friend.displayName + (if (friend.muted) " 🔕" else ""),
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = if (friend.unreadCount > 0) FontWeight.Bold else FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -756,7 +828,7 @@ private fun FriendRow(
                 Text(
                     text = if (!friend.isOnline && friend.lastSeenAt != null) formatLastSeenVi(friend.lastSeenAt) else FileUtils.formatTimeShort(friend.lastMessageTime),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (friend.unreadCount > 0) zc.accentText else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
@@ -770,26 +842,32 @@ private fun FriendRow(
                         else -> friend.lastMessage
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (isTyping) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = if (isTyping) FontWeight.Medium else FontWeight.Normal,
+                    color = if (isTyping) zc.accentText else if (friend.unreadCount > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = if (isTyping || friend.unreadCount > 0) FontWeight.Medium else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 if (friend.unreadCount > 0) {
                     Spacer(Modifier.width(6.dp))
-                    Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.primary) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(zc.accentBrush)
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Text(
                             text = if (friend.unreadCount > 99) "99+" else friend.unreadCount.toString(),
-                            color = MaterialTheme.colorScheme.onPrimary,
+                            color = zc.onAccent,
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
             }
         }
+    }
     }
 }
 
@@ -801,15 +879,25 @@ private fun GroupConversationRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
+    val zc = LocalZagerColors.current
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 3.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        shape = RoundedCornerShape(20.dp),
+        color = if (group.pinned) zc.glassSurface else Color.Transparent,
+        border = if (group.pinned) BorderStroke(1.dp, zc.glassBorder) else null
+    ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+            .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        AvatarBadge(name = group.name, color = Color(0xFFA78BFA), sizeDp = 50, avatarUrl = avatarUrl)
-        Spacer(modifier = Modifier.width(14.dp))
+        AvatarBadge(name = group.name, color = Color(0xFFA78BFA), sizeDp = 48, avatarUrl = avatarUrl)
+        Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -817,11 +905,11 @@ private fun GroupConversationRow(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                    Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                    Surface(shape = RoundedCornerShape(999.dp), color = zc.accentSoft) {
                         Text(
                             text = "Nhóm",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = zc.accentText,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                         )
                     }
@@ -850,6 +938,7 @@ private fun GroupConversationRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
+    }
     }
 }
 

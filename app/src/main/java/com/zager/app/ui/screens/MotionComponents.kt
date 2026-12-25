@@ -86,29 +86,7 @@ fun SkeletonBox(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 12.dp
 ) {
-    val transition = rememberInfiniteTransition(label = "skeleton")
-    val shift by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1000f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "skeletonShift"
-    )
-    val base = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-    val hi = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(cornerRadius))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(base, hi, base),
-                    start = Offset(shift - 300f, 0f),
-                    end = Offset(shift, 120f)
-                )
-            )
-    )
+    ZagerShimmerBox(modifier = modifier, cornerRadius = cornerRadius)
 }
 
 /** Floating heart burst animation for double-tap reactions. */
@@ -159,11 +137,12 @@ fun SoftGlassConfirmDialog(
     onDismiss: () -> Unit
 ) {
     Dialog(onDismissRequest = onDismiss) {
+        val zc = com.zager.app.ui.theme.LocalZagerColors.current
         Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-            tonalElevation = 8.dp,
+            shape = RoundedCornerShape(26.dp),
+            color = zc.glassSurfaceStrong,
+            border = BorderStroke(1.dp, zc.glassBorderStrong),
+            tonalElevation = 0.dp,
             shadowElevation = 24.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
