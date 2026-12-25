@@ -104,12 +104,22 @@ jobs:
       - name: Verify APK signing certificate fingerprint
         run: |
           APK_OUT="dist/Zager-v${{ steps.version.outputs.version_name }}.apk"
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n1)
-          if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --print-certs "$APK_OUT" | grep -E "Signer #1 certificate (DN|SHA-256)"
-          else
-            keytool -printcert -jarfile "$APK_OUT" | grep -E "Owner:|SHA256:"
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER=$(find "$SDK_DIR/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n1 || true)
+          if [ -z "$APKSIGNER" ]; then
+            echo "apksigner not found under $SDK_DIR/build-tools, falling back to keytool"
+            keytool -printcert -jarfile "$APK_OUT"
+            exit 0
           fi
+          CERT_OUT=$("$APKSIGNER" verify --print-certs "$APK_OUT")
+          echo "$CERT_OUT"
+          ACTUAL_SHA=$(echo "$CERT_OUT" | grep -iE "Signer #1 certificate SHA-256 digest:" | awk '{print tolower($NF)}' | tr -d ':')
+          EXPECTED_SHA="2fbb958ff62f49aba15d51e4edca7e4b10fb23867016295b55529e399d3800e4"
+          if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+            echo "::error::APK signing cert mismatch! expected=$EXPECTED_SHA actual=$ACTUAL_SHA"
+            exit 1
+          fi
+          echo "Verified persistent signing certificate SHA-256 match!"
 
       - name: Upload Zager APK Artifact
         uses: actions/upload-artifact@v4
