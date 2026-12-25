@@ -24,10 +24,16 @@ import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 sealed interface RealtimeEvent {
-    data class NewMessage(val message: ChatMessage, val senderName: String) : RealtimeEvent
+    data class NewMessage(val message: ChatMessage, val senderName: String, val senderAvatarFileId: String? = null) : RealtimeEvent
     data class FriendAdded(val friend: Friend) : RealtimeEvent
+    data class FriendRemoved(val friendId: String) : RealtimeEvent
+    data class FriendRequestReceived(val requestId: String, val fromUserId: String, val fromName: String) : RealtimeEvent
+    data class NotificationNew(val notification: NotificationItem) : RealtimeEvent
     data class Presence(val userId: String, val isOnline: Boolean, val lastSeenAt: Long? = null) : RealtimeEvent
-    data class Typing(val userId: String, val isTyping: Boolean) : RealtimeEvent
+    data class Typing(val userId: String, val isTyping: Boolean, val mode: String = "typing") : RealtimeEvent
+    data class PostActivity(val kind: String, val postId: String, val fromUserId: String, val fromName: String, val fromAvatarFileId: String?, val preview: String) : RealtimeEvent
+    data object StoryUpdated : RealtimeEvent
+    data object FeedUpdated : RealtimeEvent
     data class MessageStatus(val messageId: String, val status: String) : RealtimeEvent
     data class MessageMutation(val messageId: String, val event: String, val content: String) : RealtimeEvent
     data class MessageReactionEvent(val messageId: String, val userId: String, val emoji: String) : RealtimeEvent
@@ -50,6 +56,25 @@ sealed interface RealtimeEvent {
     data class P2PFileSignal(val transferId: String, val fromUserId: String, val signalJson: String) : RealtimeEvent
     data class ServerConfigUpdated(val config: ServerAppConfig) : RealtimeEvent
     data class SystemBroadcastEvent(val broadcast: SystemBroadcast) : RealtimeEvent
+    data object SystemBroadcastCleared : RealtimeEvent
+    data object NoteUpdated : RealtimeEvent
+    data class GroupPollUpdated(val groupId: String) : RealtimeEvent
+    data class GroupReadUpdated(val groupId: String) : RealtimeEvent
+    data class ListenTogether(
+        val fromUserId: String,
+        val fromDisplayName: String,
+        val action: String,
+        val title: String = "",
+        val artist: String = "",
+        val previewUrl: String = "",
+        val artworkUrl: String = "",
+        val positionMs: Long = 0L,
+        val sentAt: Long = System.currentTimeMillis(),
+        val roomKey: String = "",
+        val groupId: String? = null,
+        val emoji: String = "",
+        val room: ListenTogetherState? = null
+    ) : RealtimeEvent
 }
 
 data class UploadedFileResult(
@@ -669,7 +694,7 @@ class ZagerApiClient {
         baseUrl: String,
         token: String,
         username: String
-    ): Result<Friend> = withContext(Dispatchers.IO) {
+    ): Result<AddFriendResult> = withContext(Dispatchers.IO) {
         runCatching {
             val payload = JSONObject().put("username", username).toString()
             val req = Request.Builder()
@@ -681,8 +706,180 @@ class ZagerApiClient {
                 val text = resp.body?.string().orEmpty()
                 val json = runCatching { JSONObject(text) }.getOrDefault(JSONObject())
                 if (!resp.isSuccessful) error(json.optString("error", "Không thể kết bạn"))
-                parseFriend(json.getJSONObject("friend"))
+                val friendObj = json.optJSONObject("friend")
+                val status = json.optString("status", if (friendObj != null) "FRIENDS" else "PENDING")
+                AddFriendResult(
+                    status = status,
+                    friend = friendObj?.let { parseFriend(it) },
+                    requestId = json.optString("requestId").takeIf { it.isNotBlank() && it != "null" },
+                    message = json.optString("message", if (status == "PENDING") "Đã gửi lời mời kết bạn, đang chờ đồng ý" else "Đã trở thành bạn bè!")
+                )
             }
+        }
+    }
+
+    suspend fun getFriendRequests(
+        baseUrl: String,
+        token: String
+    ): Result<Pair<List<FriendRequestItem>, List<FriendRequestItem>>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("${normalizeBaseUrl(baseUrl)}/api/friends/requests")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val json = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrDefault(JSONObject())
+                if (!resp.isSuccessful) error(json.optString("error", "Không tải được lời mời kết bạn"))
+                fun parseList(key: String, dir: String): List<FriendRequestItem> {
+                    val arr = json.optJSONArray(key) ?: return emptyList()
+                    return buildList {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.getJSONObject(i)
+                            add(
+                                FriendRequestItem(
+                                    id = o.optString("id"),
+                                    userId = o.optString("userId"),
+                                    username = o.optString("username"),
+                                    displayName = o.optString("displayName"),
+                                    avatarColor = o.optLong("avatarColor", 0xFF22D3EE),
+                                    avatarFileId = o.optString("avatarFileId").takeIf { it.isNotBlank() && it != "null" },
+                                    direction = o.optString("direction", dir),
+                                    status = o.optString("status", "PENDING"),
+                                    createdAt = o.optLong("createdAt")
+                                )
+                            )
+                        }
+                    }
+                }
+                parseList("incoming", "INCOMING") to parseList("outgoing", "OUTGOING")
+            }
+        }
+    }
+
+    suspend fun respondFriendRequest(
+        baseUrl: String,
+        token: String,
+        requestId: String,
+        accept: Boolean
+    ): Result<Friend?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("action", if (accept) "accept" else "decline").toString()
+            val req = Request.Builder()
+                .url("${normalizeBaseUrl(baseUrl)}/api/friends/requests/$requestId/respond")
+                .header("Authorization", "Bearer $token")
+                .post(body.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val json = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrDefault(JSONObject())
+                if (!resp.isSuccessful) error(json.optString("error", "Không thể xử lý lời mời"))
+                json.optJSONObject("friend")?.let { parseFriend(it) }
+            }
+        }
+    }
+
+    suspend fun cancelFriendRequest(
+        baseUrl: String,
+        token: String,
+        requestId: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("${normalizeBaseUrl(baseUrl)}/api/friends/requests/$requestId/cancel")
+                .header("Authorization", "Bearer $token")
+                .post("{}".toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("Không thể hủy lời mời")
+            }
+        }
+    }
+
+    suspend fun unfriend(
+        baseUrl: String,
+        token: String,
+        friendId: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("friendId", friendId).toString()
+            val req = Request.Builder()
+                .url("${normalizeBaseUrl(baseUrl)}/api/friends/unfriend")
+                .header("Authorization", "Bearer $token")
+                .post(body.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val json = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrDefault(JSONObject())
+                if (!resp.isSuccessful) error(json.optString("error", "Không thể hủy kết bạn"))
+            }
+        }
+    }
+
+    private fun parseNotification(o: JSONObject): NotificationItem = NotificationItem(
+        id = o.optString("id"),
+        type = o.optString("type"),
+        targetId = o.optString("targetId").takeIf { it.isNotBlank() && it != "null" },
+        body = o.optString("body"),
+        isRead = o.optBoolean("isRead", false),
+        createdAt = o.optLong("createdAt"),
+        actorId = o.optString("actorId"),
+        actorUsername = o.optString("actorUsername"),
+        actorName = o.optString("actorName", "Người dùng"),
+        actorAvatarColor = o.optLong("actorAvatarColor", 0xFF22D3EE),
+        actorAvatarFileId = o.optString("actorAvatarFileId").takeIf { it.isNotBlank() && it != "null" },
+        requestStatus = o.optString("requestStatus").takeIf { it.isNotBlank() && it != "null" }
+    )
+
+    suspend fun getNotifications(
+        baseUrl: String,
+        token: String,
+        limit: Int = 60
+    ): Result<Pair<List<NotificationItem>, Int>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("${normalizeBaseUrl(baseUrl)}/api/notifications?limit=$limit")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val json = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrDefault(JSONObject())
+                if (!resp.isSuccessful) error(json.optString("error", "Không tải được thông báo"))
+                val arr = json.optJSONArray("notifications") ?: org.json.JSONArray()
+                val items = buildList {
+                    for (i in 0 until arr.length()) add(parseNotification(arr.getJSONObject(i)))
+                }
+                items to json.optInt("unreadCount", items.count { !it.isRead })
+            }
+        }
+    }
+
+    suspend fun markNotificationsRead(
+        baseUrl: String,
+        token: String,
+        ids: List<String> = emptyList()
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("ids", org.json.JSONArray(ids)).toString()
+            val req = Request.Builder()
+                .url("${normalizeBaseUrl(baseUrl)}/api/notifications/read")
+                .header("Authorization", "Bearer $token")
+                .post(body.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { }
+        }
+    }
+
+    suspend fun deleteNotification(
+        baseUrl: String,
+        token: String,
+        id: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("${normalizeBaseUrl(baseUrl)}/api/notifications/$id/delete")
+                .header("Authorization", "Bearer $token")
+                .post("{}".toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { }
         }
     }
 
@@ -721,7 +918,8 @@ class ZagerApiClient {
         fileName: String? = null,
         fileSizeBytes: Long = 0L,
         mimeType: String? = null,
-        replyToMessageId: String? = null
+        replyToMessageId: String? = null,
+        thumbFileId: String? = null
     ): Result<ChatMessage> = withContext(Dispatchers.IO) {
         runCatching {
             val payload = JSONObject().apply {
@@ -729,6 +927,7 @@ class ZagerApiClient {
                 put("type", type.name)
                 put("content", content)
                 if (fileId != null) put("fileId", fileId)
+                if (thumbFileId != null) put("thumbFileId", thumbFileId)
                 if (fileName != null) put("fileName", fileName)
                 put("fileSizeBytes", fileSizeBytes)
                 if (mimeType != null) put("mimeType", mimeType)
@@ -861,14 +1060,26 @@ class ZagerApiClient {
         }
     }
 
+    @Volatile private var wsFailCount = 0
+    @Volatile private var wsNextRetryAt = 0L
+    @Volatile private var wsConnecting = false
+    @Volatile private var quotaPausedUntil = 0L
+
+    fun isQuotaPaused(): Boolean = System.currentTimeMillis() < quotaPausedUntil
+
     @Synchronized
     fun ensureWebSocketConnected(baseUrl: String, token: String) {
-        if (_wsConnected.value && webSocket != null) return
-        connectWebSocket(baseUrl, token)
+        if ((_wsConnected.value || wsConnecting) && webSocket != null) return
+        if (System.currentTimeMillis() < wsNextRetryAt) return
+        connectWebSocket(baseUrl, token, resetBackoff = false)
     }
 
     @Synchronized
-    fun connectWebSocket(baseUrl: String, token: String) {
+    fun connectWebSocket(baseUrl: String, token: String, resetBackoff: Boolean = true) {
+        if (resetBackoff) {
+            wsFailCount = 0
+            wsNextRetryAt = 0L
+        }
         disconnectWebSocket()
         val normalized = normalizeBaseUrl(baseUrl)
         val wsBase = when {
@@ -880,10 +1091,16 @@ class ZagerApiClient {
             .url("$wsBase/ws?token=${URLEncoder.encode(token, "UTF-8")}")
             .build()
 
+        wsConnecting = true
         webSocket = client.newWebSocket(
             req,
             object : WebSocketListener() {
                 override fun onOpen(ws: WebSocket, response: Response) {
+                    if (ws !== webSocket) return
+                    wsConnecting = false
+                    wsFailCount = 0
+                    wsNextRetryAt = 0L
+                    quotaPausedUntil = 0L
                     _wsConnected.value = true
                 }
 
@@ -898,7 +1115,8 @@ class ZagerApiClient {
                             "message_unpinned" -> _events.tryEmit(RealtimeEvent.MessagePinChanged(json.getString("messageId"), false))
                             "new_message" -> {
                                 val msg = parseMessage(json.getJSONObject("message"))
-                                _events.tryEmit(RealtimeEvent.NewMessage(msg, json.optString("senderName", "Zager")))
+                                val senderAvatar = json.optString("senderAvatarFileId").takeIf { it.isNotBlank() && it != "null" }
+                                _events.tryEmit(RealtimeEvent.NewMessage(msg, json.optString("senderName", "Zager"), senderAvatar))
                             }
                             "group_message" -> {
                                 val senderName = json.optString("senderName", "Thành viên")
@@ -940,6 +1158,48 @@ class ZagerApiClient {
                             "friend_added" -> {
                                 _events.tryEmit(RealtimeEvent.FriendAdded(parseFriend(json.getJSONObject("friend"))))
                             }
+                            "friend_removed" -> {
+                                val fid = json.optString("friendId")
+                                if (fid.isNotBlank()) _events.tryEmit(RealtimeEvent.FriendRemoved(fid))
+                            }
+                            "friend_request_received" -> {
+                                val r = json.optJSONObject("request")
+                                if (r != null) {
+                                    _events.tryEmit(
+                                        RealtimeEvent.FriendRequestReceived(
+                                            requestId = r.optString("id"),
+                                            fromUserId = r.optString("fromUserId"),
+                                            fromName = r.optString("fromName", "Người dùng")
+                                        )
+                                    )
+                                }
+                            }
+                            "notification_new" -> {
+                                val n = json.optJSONObject("notification")
+                                if (n != null) {
+                                    _events.tryEmit(RealtimeEvent.NotificationNew(parseNotification(n)))
+                                }
+                            }
+                            "listen_together" -> {
+                                val roomObj = json.optJSONObject("room")
+                                _events.tryEmit(
+                                    RealtimeEvent.ListenTogether(
+                                        fromUserId = json.optString("fromUserId"),
+                                        fromDisplayName = json.optString("fromDisplayName", "Bạn bè"),
+                                        action = json.optString("action", "play"),
+                                        title = json.optString("title"),
+                                        artist = json.optString("artist"),
+                                        previewUrl = json.optString("previewUrl"),
+                                        artworkUrl = json.optString("artworkUrl"),
+                                        positionMs = json.optLong("positionMs", 0L),
+                                        sentAt = json.optLong("sentAt", System.currentTimeMillis()),
+                                        roomKey = json.optString("roomKey"),
+                                        groupId = if (json.isNull("groupId")) null else json.optString("groupId").takeIf { it.isNotBlank() },
+                                        emoji = json.optString("emoji"),
+                                        room = roomObj?.let { parseListenRoom(it) }
+                                    )
+                                )
+                            }
                             "presence" -> {
                                 _events.tryEmit(
                                     RealtimeEvent.Presence(
@@ -949,7 +1209,25 @@ class ZagerApiClient {
                                     )
                                 )
                             }
-                            "typing" -> _events.tryEmit(RealtimeEvent.Typing(json.getString("userId"), json.optBoolean("isTyping")))
+                            "typing" -> _events.tryEmit(
+                                RealtimeEvent.Typing(
+                                    json.getString("userId"),
+                                    json.optBoolean("isTyping"),
+                                    json.optString("mode", "typing")
+                                )
+                            )
+                            "post_activity" -> _events.tryEmit(
+                                RealtimeEvent.PostActivity(
+                                    kind = json.optString("kind", "like"),
+                                    postId = json.optString("postId"),
+                                    fromUserId = json.optString("fromUserId"),
+                                    fromName = json.optString("fromName", "Ai đó"),
+                                    fromAvatarFileId = json.optString("fromAvatarFileId").takeIf { it.isNotBlank() && it != "null" },
+                                    preview = json.optString("preview")
+                                )
+                            )
+                            "story_updated" -> _events.tryEmit(RealtimeEvent.StoryUpdated)
+                            "feed_updated" -> _events.tryEmit(RealtimeEvent.FeedUpdated)
                             "call_invite" -> {
                                 _events.tryEmit(
                                     RealtimeEvent.CallInvite(
@@ -995,25 +1273,58 @@ class ZagerApiClient {
                             "system_broadcast" -> json.optJSONObject("broadcast")?.let { bc ->
                                 _events.tryEmit(RealtimeEvent.SystemBroadcastEvent(parseSystemBroadcast(bc)))
                             }
+                            "system_broadcast_cleared" -> _events.tryEmit(RealtimeEvent.SystemBroadcastCleared)
+                            "note_updated" -> _events.tryEmit(RealtimeEvent.NoteUpdated)
+                            "group_poll_updated" -> _events.tryEmit(RealtimeEvent.GroupPollUpdated(json.optString("groupId")))
+                            "group_read_updated" -> _events.tryEmit(RealtimeEvent.GroupReadUpdated(json.optString("groupId")))
                         }
                     }
                 }
 
                 override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                    if (ws !== webSocket) return
+                    wsConnecting = false
                     _wsConnected.value = false
+                    if (code != 1000) {
+                        wsFailCount += 1
+                        val delayMs = when {
+                            wsFailCount <= 1 -> 0L
+                            wsFailCount == 2 -> 10_000L
+                            wsFailCount == 3 -> 25_000L
+                            else -> 60_000L
+                        }
+                        wsNextRetryAt = System.currentTimeMillis() + delayMs
+                    }
                 }
 
                 override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                    if (ws !== webSocket) return
+                    wsConnecting = false
                     _wsConnected.value = false
+                    wsFailCount += 1
+                    val now = System.currentTimeMillis()
+                    if (response?.code == 503) {
+                        quotaPausedUntil = now + 60_000L
+                    }
+                    val delayMs = when {
+                        response?.code == 503 -> 60_000L
+                        wsFailCount <= 1 -> 0L
+                        wsFailCount == 2 -> 10_000L
+                        wsFailCount == 3 -> 25_000L
+                        else -> 60_000L
+                    }
+                    wsNextRetryAt = now + delayMs
                 }
             }
         )
     }
 
     fun disconnectWebSocket() {
-        webSocket?.close(1000, "Logout")
+        val old = webSocket
         webSocket = null
+        wsConnecting = false
         _wsConnected.value = false
+        old?.close(1000, "Logout")
     }
 
     fun sendWsPayload(json: JSONObject) {
@@ -1039,6 +1350,7 @@ class ZagerApiClient {
         maintenanceMessage = o.optString("maintenanceMessage", ""),
         allowRegistration = o.optBoolean("allowRegistration", true),
         minVersionCode = o.optInt("minVersionCode", 0),
+        forceUpdate = o.optBoolean("forceUpdate", false),
         updateUrl = o.optString("updateUrl", ""),
         updateMessage = o.optString("updateMessage", "")
     )
@@ -1088,6 +1400,7 @@ class ZagerApiClient {
             .getOrDefault(MessageType.TEXT),
         content = o.optString("content", ""),
         fileId = o.optString("fileId").takeIf { it.isNotEmpty() && it != "null" },
+        thumbFileId = o.optString("thumbFileId").takeIf { it.isNotEmpty() && it != "null" },
         fileName = o.optString("fileName").takeIf { it.isNotEmpty() && it != "null" },
         fileSizeBytes = o.optLong("fileSizeBytes", 0L),
         mimeType = o.optString("mimeType").takeIf { it.isNotEmpty() && it != "null" },
@@ -1112,4 +1425,1033 @@ class ZagerApiClient {
             client.newCall(req).execute().use { if (!it.isSuccessful) error("Không thể cập nhật tin nhắn") }
         }
     }
+
+    suspend fun approveQrLogin(baseUrl: String, token: String, code: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("code", code).toString()
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/auth/qr/approve")
+                .header("Authorization", "Bearer $token").post(body.toRequestBody(jsonMediaType)).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val err = runCatching { JSONObject(resp.body?.string().orEmpty()).optString("error") }.getOrNull()
+                    error(err?.takeIf { it.isNotBlank() } ?: "Mã QR không hợp lệ hoặc đã hết hạn")
+                }
+            }
+        }
+    }
+
+    private fun parseReactions(arr: org.json.JSONArray?): List<ReactionEntry> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val ro = arr.optJSONObject(i) ?: continue
+                add(
+                    ReactionEntry(
+                        userId = ro.optString("userId"),
+                        displayName = ro.optString("displayName", "Người dùng"),
+                        avatarColor = ro.optLong("avatarColor", 0xFF22D3EE),
+                        avatarFileId = ro.optString("avatarFileId").takeIf { it.isNotBlank() && it != "null" },
+                        emoji = ro.optString("emoji"),
+                        createdAt = ro.optLong("createdAt")
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun getNotes(baseUrl: String, token: String): Result<List<UserNote>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/notes").header("Authorization", "Bearer $token").get().build()
+            client.newCall(req).execute().use { resp ->
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("notes") ?: org.json.JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        add(UserNote(
+                            userId = o.optString("userId"),
+                            username = o.optString("username"),
+                            displayName = o.optString("displayName"),
+                            avatarColor = o.optLong("avatarColor", 0xFF22D3EE),
+                            avatarFileId = o.optString("avatarFileId").takeIf { it.isNotBlank() && it != "null" },
+                            text = o.optString("text"),
+                            musicTitle = o.optString("musicTitle"),
+                            musicArtist = o.optString("musicArtist"),
+                            musicPreviewUrl = o.optString("musicPreviewUrl"),
+                            musicArtworkUrl = o.optString("musicArtworkUrl"),
+                            updatedAt = o.optLong("updatedAt"),
+                            expiresAt = o.optLong("expiresAt"),
+                            myReaction = o.optString("myReaction").takeIf { it.isNotBlank() && it != "null" },
+                            reactions = parseReactions(o.optJSONArray("reactions"))
+                        ))
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun reactToNote(
+        baseUrl: String,
+        token: String,
+        ownerId: String,
+        emoji: String
+    ): Result<Pair<String?, List<ReactionEntry>>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("emoji", emoji).toString()
+            val req = Request.Builder()
+                .url("${normalizeBaseUrl(baseUrl)}/api/notes/$ownerId/react")
+                .header("Authorization", "Bearer $token")
+                .post(body.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val json = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrDefault(JSONObject())
+                if (!resp.isSuccessful) error(json.optString("error", "Không thể thả cảm xúc"))
+                val myR = json.optString("myReaction").takeIf { it.isNotBlank() && it != "null" }
+                myR to parseReactions(json.optJSONArray("reactions"))
+            }
+        }
+    }
+
+    suspend fun setNote(
+        baseUrl: String,
+        token: String,
+        text: String,
+        musicTitle: String = "",
+        musicArtist: String = "",
+        musicPreviewUrl: String = "",
+        musicArtworkUrl: String = ""
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject()
+                .put("text", text)
+                .put("musicTitle", musicTitle)
+                .put("musicArtist", musicArtist)
+                .put("musicPreviewUrl", musicPreviewUrl)
+                .put("musicArtworkUrl", musicArtworkUrl)
+                .toString()
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/notes").header("Authorization", "Bearer $token").post(body.toRequestBody(jsonMediaType)).build()
+            client.newCall(req).execute().use { if (!it.isSuccessful) error("Không thể cập nhật ghi chú") }
+        }
+    }
+
+    private fun parseItunesTracks(rawJson: String): List<MusicTrack> {
+        val arr = JSONObject(rawJson).optJSONArray("results") ?: org.json.JSONArray()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val prev = o.optString("previewUrl").replace(Regex("^http:", RegexOption.IGNORE_CASE), "https:")
+                val title = o.optString("trackName")
+                if (prev.isNotBlank() && title.isNotBlank()) {
+                    add(
+                        MusicTrack(
+                            id = o.optString("trackId"),
+                            title = title.take(80),
+                            artist = o.optString("artistName").take(80),
+                            artworkUrl = o.optString("artworkUrl100", o.optString("artworkUrl60"))
+                                .replace(Regex("^http:", RegexOption.IGNORE_CASE), "https:"),
+                            previewUrl = prev
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun searchMusic(
+        baseUrl: String,
+        token: String,
+        query: String
+    ): Result<List<MusicTrack>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val trimmed = query.trim()
+            if (trimmed.isEmpty()) return@runCatching emptyList()
+            val enc = URLEncoder.encode(trimmed, "UTF-8")
+
+            // 1. Try Worker proxy first
+            val fromWorker = runCatching {
+                val req = Request.Builder()
+                    .url("${normalizeBaseUrl(baseUrl)}/api/music/search?q=$enc")
+                    .header("Authorization", "Bearer $token")
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) emptyList() else {
+                        val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("tracks") ?: org.json.JSONArray()
+                        buildList {
+                            for (i in 0 until arr.length()) {
+                                val o = arr.getJSONObject(i)
+                                val prev = o.optString("previewUrl")
+                                if (prev.isNotBlank()) {
+                                    add(
+                                        MusicTrack(
+                                            id = o.optString("id"),
+                                            title = o.optString("title"),
+                                            artist = o.optString("artist"),
+                                            artworkUrl = o.optString("artworkUrl"),
+                                            previewUrl = prev
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }.getOrDefault(emptyList())
+            if (fromWorker.isNotEmpty()) return@runCatching fromWorker
+
+            // 2. Fallback: query iTunes Search API directly from Android (VN then global)
+            for (countryParam in listOf("&country=VN", "")) {
+                val direct = runCatching {
+                    val req = Request.Builder()
+                        .url("https://itunes.apple.com/search?term=$enc&entity=song&limit=12$countryParam")
+                        .header("User-Agent", "ZagerApp/9.1 (Android)")
+                        .get()
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) emptyList() else parseItunesTracks(resp.body?.string().orEmpty())
+                    }
+                }.getOrDefault(emptyList())
+                if (direct.isNotEmpty()) return@runCatching direct
+            }
+            emptyList()
+        }
+    }
+
+    private fun parseMusicTrack(o: JSONObject): MusicTrack {
+        val rawSrc = o.optString("sourceType").ifBlank {
+            when {
+                o.optString("youtubeId").isNotBlank() -> "youtube"
+                o.optString("fileId").isNotBlank() -> "file"
+                else -> "itunes"
+            }
+        }
+        val votesArr = o.optJSONArray("votes")
+        val votes = buildList {
+            if (votesArr != null) {
+                for (i in 0 until votesArr.length()) {
+                    val v = votesArr.optString(i)
+                    if (v.isNotBlank()) add(v)
+                }
+            }
+        }
+        return MusicTrack(
+            id = o.optString("id").ifBlank { o.optString("youtubeId").ifBlank { o.optString("fileId").ifBlank { o.optString("previewUrl") } } },
+            title = o.optString("title").take(100),
+            artist = o.optString("artist").take(80),
+            artworkUrl = o.optString("artworkUrl"),
+            previewUrl = o.optString("previewUrl"),
+            sourceType = rawSrc,
+            youtubeId = o.optString("youtubeId"),
+            fileId = o.optString("fileId"),
+            durationSec = o.optInt("durationSec", 0).coerceAtLeast(0),
+            votes = votes,
+            addedBy = o.optString("addedBy").take(60)
+        )
+    }
+
+    private fun parseListenRoom(o: JSONObject): ListenTogetherState? {
+        val ctObj = o.optJSONObject("currentTrack") ?: return null
+        val ct = parseMusicTrack(ctObj)
+        val qArr = o.optJSONArray("queue") ?: org.json.JSONArray()
+        val queue = buildList {
+            for (i in 0 until qArr.length()) {
+                val qo = qArr.optJSONObject(i) ?: continue
+                add(parseMusicTrack(qo))
+            }
+        }
+        val lArr = o.optJSONArray("listeners") ?: org.json.JSONArray()
+        val listeners = buildList {
+            for (i in 0 until lArr.length()) {
+                val lo = lArr.optJSONObject(i) ?: continue
+                val uid = lo.optString("userId")
+                if (uid.isNotBlank()) {
+                    add(
+                        ListenListener(
+                            userId = uid,
+                            displayName = lo.optString("displayName", "Thành viên"),
+                            avatarFileId = if (lo.isNull("avatarFileId")) null else lo.optString("avatarFileId").takeIf { it.isNotBlank() }
+                        )
+                    )
+                }
+            }
+        }
+        return ListenTogetherState(
+            roomKey = o.optString("roomKey"),
+            friendId = null,
+            groupId = if (o.isNull("groupId")) null else o.optString("groupId").takeIf { it.isNotBlank() },
+            hostUserId = o.optString("hostUserId"),
+            hostName = o.optString("hostName"),
+            hostOnly = o.optBoolean("hostOnly", false),
+            loopMode = o.optString("loopMode", "off").ifBlank { "off" },
+            shuffle = o.optBoolean("shuffle", false),
+            currentTrack = ct,
+            queue = queue,
+            listeners = listeners,
+            isPlaying = o.optBoolean("isPlaying", false),
+            positionMs = o.optLong("positionMs", 0L).coerceAtLeast(0L),
+            updatedAt = System.currentTimeMillis(),
+            joined = true,
+            showMv = false
+        )
+    }
+
+    suspend fun searchYoutubeMusic(
+        baseUrl: String,
+        token: String,
+        query: String
+    ): Result<List<MusicTrack>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val trimmed = query.trim()
+            if (trimmed.isEmpty()) return@runCatching emptyList()
+            val enc = URLEncoder.encode(trimmed, "UTF-8")
+            val req = Request.Builder()
+                .url("${normalizeBaseUrl(baseUrl)}/api/music/youtube?q=$enc")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) emptyList() else {
+                    val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("tracks") ?: org.json.JSONArray()
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val t = parseMusicTrack(o)
+                            if (t.youtubeId.isNotBlank()) add(t)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun getActiveListenRoom(
+        baseUrl: String,
+        token: String,
+        friendId: String?,
+        groupId: String?
+    ): Result<ListenTogetherState?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val qp = when {
+                !groupId.isNullOrBlank() -> "groupId=${URLEncoder.encode(groupId, "UTF-8")}"
+                !friendId.isNullOrBlank() -> "friendId=${URLEncoder.encode(friendId, "UTF-8")}"
+                else -> return@runCatching null
+            }
+            val req = Request.Builder()
+                .url("${normalizeBaseUrl(baseUrl)}/api/listen/room?$qp")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val rObj = JSONObject(resp.body?.string().orEmpty()).optJSONObject("room") ?: return@runCatching null
+                parseListenRoom(rObj)?.copy(friendId = friendId, joined = false)
+            }
+        }
+    }
+
+    suspend fun getActiveListenRooms(
+        baseUrl: String,
+        token: String,
+        myUserId: String
+    ): Result<List<ListenTogetherState>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("${normalizeBaseUrl(baseUrl)}/api/listen/rooms")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching emptyList()
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("rooms") ?: org.json.JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val rObj = arr.optJSONObject(i) ?: continue
+                        val room = parseListenRoom(rObj) ?: continue
+                        val dmFriend = if (room.groupId == null && room.roomKey.startsWith("dm:")) {
+                            room.roomKey.removePrefix("dm:").split(":").firstOrNull { it != myUserId }
+                        } else null
+                        add(room.copy(friendId = dmFriend, joined = false))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun parseLrcLines(raw: String): List<LyricLine> {
+        val re = Regex("\\[(\\d+):(\\d+(?:\\.\\d+)?)\\]")
+        return buildList {
+            raw.lines().forEach { line ->
+                val text = re.replace(line, "").trim()
+                if (text.isEmpty()) return@forEach
+                re.findAll(line).forEach { m ->
+                    val mins = m.groupValues[1].toLongOrNull() ?: 0L
+                    val secs = m.groupValues[2].toDoubleOrNull() ?: 0.0
+                    add(LyricLine((mins * 60_000L + (secs * 1000.0)).toLong(), text))
+                }
+            }
+        }.sortedBy { it.timeMs }
+    }
+
+    suspend fun fetchLyrics(
+        baseUrl: String,
+        token: String,
+        title: String,
+        artist: String,
+        durationSec: Int
+    ): Result<LyricsResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val tEnc = URLEncoder.encode(title, "UTF-8")
+            val aEnc = URLEncoder.encode(artist, "UTF-8")
+            val req = Request.Builder()
+                .url("${normalizeBaseUrl(baseUrl)}/api/music/lyrics?title=$tEnc&artist=$aEnc&duration=$durationSec")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("Không tải được lời bài hát")
+                val o = JSONObject(resp.body?.string().orEmpty())
+                val syncedRaw = o.optString("syncedLyrics")
+                LyricsResult(
+                    syncedLines = if (syncedRaw.isNotBlank()) parseLrcLines(syncedRaw) else emptyList(),
+                    plainLyrics = o.optString("plainLyrics"),
+                    trackName = o.optString("trackName", title),
+                    artistName = o.optString("artistName", artist)
+                )
+            }
+        }
+    }
+
+    private fun parsePlaylist(o: JSONObject): ListenPlaylist {
+        val arr = o.optJSONArray("tracks") ?: org.json.JSONArray()
+        val tracks = buildList {
+            for (i in 0 until arr.length()) {
+                val to = arr.optJSONObject(i) ?: continue
+                add(parseMusicTrack(to))
+            }
+        }
+        return ListenPlaylist(
+            id = o.optString("id"),
+            name = o.optString("name", "Playlist"),
+            tracks = tracks,
+            updatedAt = o.optLong("updatedAt", 0L)
+        )
+    }
+
+    suspend fun getPlaylists(baseUrl: String, token: String): Result<List<ListenPlaylist>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("${normalizeBaseUrl(baseUrl)}/api/listen/playlists")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching emptyList()
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("playlists") ?: org.json.JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        add(parsePlaylist(o))
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun createPlaylist(
+        baseUrl: String,
+        token: String,
+        name: String,
+        tracks: List<MusicTrack>
+    ): Result<ListenPlaylist> = withContext(Dispatchers.IO) {
+        runCatching {
+            val tArr = org.json.JSONArray().apply {
+                tracks.forEach { put(com.zager.app.util.ListenTogetherService.musicTrackToJson(it)) }
+            }
+            val body = JSONObject().put("name", name).put("tracks", tArr).toString()
+            val req = Request.Builder()
+                .url("${normalizeBaseUrl(baseUrl)}/api/listen/playlists")
+                .header("Authorization", "Bearer $token")
+                .post(body.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val json = JSONObject(resp.body?.string().orEmpty())
+                if (!resp.isSuccessful) error(json.optString("error", "Không tạo được playlist"))
+                parsePlaylist(json.getJSONObject("playlist"))
+            }
+        }
+    }
+
+    suspend fun addTrackToPlaylist(
+        baseUrl: String,
+        token: String,
+        playlistId: String,
+        track: MusicTrack
+    ): Result<ListenPlaylist> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("track", com.zager.app.util.ListenTogetherService.musicTrackToJson(track)).toString()
+            val req = Request.Builder()
+                .url("${normalizeBaseUrl(baseUrl)}/api/listen/playlists/${URLEncoder.encode(playlistId, "UTF-8")}/add-track")
+                .header("Authorization", "Bearer $token")
+                .post(body.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val json = JSONObject(resp.body?.string().orEmpty())
+                if (!resp.isSuccessful) error(json.optString("error", "Không thêm được vào playlist"))
+                parsePlaylist(json.getJSONObject("playlist"))
+            }
+        }
+    }
+
+    suspend fun updatePlaylistTracks(
+        baseUrl: String,
+        token: String,
+        playlistId: String,
+        name: String,
+        tracks: List<MusicTrack>
+    ): Result<ListenPlaylist> = withContext(Dispatchers.IO) {
+        runCatching {
+            val tArr = org.json.JSONArray().apply {
+                tracks.take(50).forEach { put(com.zager.app.util.ListenTogetherService.musicTrackToJson(it)) }
+            }
+            val body = JSONObject().put("name", name.trim()).put("tracks", tArr).toString()
+            val req = Request.Builder()
+                .url("${normalizeBaseUrl(baseUrl)}/api/listen/playlists/${URLEncoder.encode(playlistId, "UTF-8")}/update")
+                .header("Authorization", "Bearer $token")
+                .post(body.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val json = JSONObject(resp.body?.string().orEmpty())
+                if (!resp.isSuccessful) error(json.optString("error", "Không cập nhật được playlist"))
+                parsePlaylist(json.getJSONObject("playlist"))
+            }
+        }
+    }
+
+    suspend fun deletePlaylist(baseUrl: String, token: String, playlistId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("${normalizeBaseUrl(baseUrl)}/api/listen/playlists/${URLEncoder.encode(playlistId, "UTF-8")}/delete")
+                .header("Authorization", "Bearer $token")
+                .post("{}".toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("Không xóa được playlist")
+            }
+        }
+    }
+
+    suspend fun getStickers(baseUrl: String, token: String): Result<List<PersonalSticker>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/stickers").header("Authorization", "Bearer $token").get().build()
+            client.newCall(req).execute().use { resp ->
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("stickers") ?: org.json.JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        add(PersonalSticker(o.optString("id"), o.optString("fileId"), o.optString("label"), o.optLong("createdAt")))
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun addSticker(baseUrl: String, token: String, fileId: String, label: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("fileId", fileId).put("label", label).toString()
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/stickers").header("Authorization", "Bearer $token").post(body.toRequestBody(jsonMediaType)).build()
+            client.newCall(req).execute().use { if (!it.isSuccessful) error("Không thể lưu sticker") }
+        }
+    }
+
+    suspend fun deleteSticker(baseUrl: String, token: String, id: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("id", id).toString()
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/stickers/delete").header("Authorization", "Bearer $token").post(body.toRequestBody(jsonMediaType)).build()
+            client.newCall(req).execute().use { if (!it.isSuccessful) error("Không thể xóa sticker") }
+        }
+    }
+
+    suspend fun getFolders(baseUrl: String, token: String): Result<List<ChatFolder>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/folders").header("Authorization", "Bearer $token").get().build()
+            client.newCall(req).execute().use { resp ->
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("folders") ?: org.json.JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        val tArr = o.optJSONArray("targets") ?: org.json.JSONArray()
+                        val targets = (0 until tArr.length()).mapNotNull { tArr.optString(it).takeIf(String::isNotBlank) }
+                        add(ChatFolder(o.optString("id"), o.optString("name"), targets, o.optLong("createdAt")))
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun saveFolder(baseUrl: String, token: String, name: String, targets: List<String>): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("name", name).put("targets", org.json.JSONArray(targets)).toString()
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/folders").header("Authorization", "Bearer $token").post(body.toRequestBody(jsonMediaType)).build()
+            client.newCall(req).execute().use { if (!it.isSuccessful) error("Không thể lưu thư mục") }
+        }
+    }
+
+    suspend fun deleteFolder(baseUrl: String, token: String, id: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/folders/$id/delete").header("Authorization", "Bearer $token").post("{}".toRequestBody(jsonMediaType)).build()
+            client.newCall(req).execute().use { if (!it.isSuccessful) error("Không thể xóa thư mục") }
+        }
+    }
+
+    suspend fun getScheduledMessages(baseUrl: String, token: String): Result<List<ScheduledMessageItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/scheduled").header("Authorization", "Bearer $token").get().build()
+            client.newCall(req).execute().use { resp ->
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("scheduled") ?: org.json.JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        add(ScheduledMessageItem(o.optString("id"), o.optString("targetKind"), o.optString("targetId"), o.optString("content"), o.optLong("sendAt"), o.optString("status")))
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun createScheduledMessage(baseUrl: String, token: String, targetKind: String, targetId: String, content: String, sendAt: Long): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("targetKind", targetKind).put("targetId", targetId).put("content", content).put("sendAt", sendAt).toString()
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/scheduled").header("Authorization", "Bearer $token").post(body.toRequestBody(jsonMediaType)).build()
+            client.newCall(req).execute().use { if (!it.isSuccessful) error("Không thể đặt lịch gửi") }
+        }
+    }
+
+    suspend fun cancelScheduledMessage(baseUrl: String, token: String, id: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/scheduled/$id/cancel").header("Authorization", "Bearer $token").post("{}".toRequestBody(jsonMediaType)).build()
+            client.newCall(req).execute().use { if (!it.isSuccessful) error("Không thể hủy lịch gửi") }
+        }
+    }
+
+    suspend fun forwardMessage(
+        baseUrl: String,
+        token: String,
+        targets: List<Pair<String, String>>,
+        type: MessageType,
+        content: String,
+        fileId: String? = null,
+        fileName: String? = null,
+        fileSizeBytes: Long = 0L,
+        mimeType: String? = null
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val tArr = org.json.JSONArray()
+            targets.forEach { (kind, id) -> tArr.put(JSONObject().put("kind", kind).put("id", id)) }
+            val body = JSONObject().apply {
+                put("targets", tArr); put("type", type.name); put("content", content); put("fileSizeBytes", fileSizeBytes)
+                if (fileId != null) put("fileId", fileId)
+                if (fileName != null) put("fileName", fileName)
+                if (mimeType != null) put("mimeType", mimeType)
+            }.toString()
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/messages/forward").header("Authorization", "Bearer $token").post(body.toRequestBody(jsonMediaType)).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("Không thể chuyển tiếp")
+                JSONObject(resp.body?.string().orEmpty()).optInt("forwardedCount", targets.size)
+            }
+        }
+    }
+
+    private fun parsePollsArray(arr: org.json.JSONArray): List<GroupPoll> = buildList {
+        for (i in 0 until arr.length()) {
+            val p = arr.getJSONObject(i)
+            val oArr = p.optJSONArray("options") ?: org.json.JSONArray()
+            val opts = buildList {
+                for (j in 0 until oArr.length()) {
+                    val oo = oArr.getJSONObject(j)
+                    val vArr = oo.optJSONArray("voterIds") ?: org.json.JSONArray()
+                    val voters = (0 until vArr.length()).mapNotNull { vArr.optString(it).takeIf(String::isNotBlank) }
+                    add(GroupPollOption(oo.optInt("index", j), oo.optString("text"), voters))
+                }
+            }
+            add(GroupPoll(p.optString("id"), p.optString("groupId"), p.optString("creatorId"), p.optString("creatorName"), p.optString("question"), p.optBoolean("multiSelect"), p.optLong("createdAt"), opts))
+        }
+    }
+
+    suspend fun getGroupPolls(baseUrl: String, token: String, groupId: String): Result<List<GroupPoll>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/groups/$groupId/polls").header("Authorization", "Bearer $token").get().build()
+            client.newCall(req).execute().use { resp ->
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("polls") ?: org.json.JSONArray()
+                parsePollsArray(arr)
+            }
+        }
+    }
+
+    suspend fun createGroupPoll(baseUrl: String, token: String, groupId: String, question: String, options: List<String>, multiSelect: Boolean): Result<List<GroupPoll>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("question", question).put("options", org.json.JSONArray(options)).put("multiSelect", multiSelect).toString()
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/groups/$groupId/polls").header("Authorization", "Bearer $token").post(body.toRequestBody(jsonMediaType)).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("Không thể tạo bình chọn")
+                parsePollsArray(JSONObject(resp.body?.string().orEmpty()).optJSONArray("polls") ?: org.json.JSONArray())
+            }
+        }
+    }
+
+    suspend fun voteGroupPoll(baseUrl: String, token: String, groupId: String, pollId: String, optionIndex: Int): Result<List<GroupPoll>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("optionIndex", optionIndex).toString()
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/groups/$groupId/polls/$pollId/vote").header("Authorization", "Bearer $token").post(body.toRequestBody(jsonMediaType)).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("Không thể bình chọn")
+                parsePollsArray(JSONObject(resp.body?.string().orEmpty()).optJSONArray("polls") ?: org.json.JSONArray())
+            }
+        }
+    }
+
+    suspend fun markGroupRead(baseUrl: String, token: String, groupId: String): Result<List<GroupReadReceipt>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/groups/$groupId/read").header("Authorization", "Bearer $token").post("{}".toRequestBody(jsonMediaType)).build()
+            client.newCall(req).execute().use { resp ->
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("readReceipts") ?: org.json.JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        add(GroupReadReceipt(o.optString("userId"), o.optString("displayName"), o.optString("avatarFileId").takeIf { it.isNotBlank() && it != "null" }, o.optLong("lastReadAt")))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun parseUserProfileWall(p: JSONObject): UserProfileWall {
+        val u = p.getJSONObject("user")
+        val postsArr = p.optJSONArray("posts") ?: org.json.JSONArray()
+        val posts = buildList {
+            for (i in 0 until postsArr.length()) {
+                val po = postsArr.getJSONObject(i)
+                val cmtsArr = po.optJSONArray("comments") ?: org.json.JSONArray()
+                val cmts = buildList {
+                    for (j in 0 until cmtsArr.length()) {
+                        val co = cmtsArr.getJSONObject(j)
+                        add(
+                            ProfilePostComment(
+                                id = co.optString("id"),
+                                userId = co.optString("userId"),
+                                displayName = co.optString("displayName", "Người dùng"),
+                                avatarColor = co.optLong("avatarColor", 0xFF22D3EE),
+                                avatarFileId = co.optString("avatarFileId").takeIf { it.isNotBlank() && it != "null" },
+                                content = co.optString("content"),
+                                createdAt = co.optLong("createdAt")
+                            )
+                        )
+                    }
+                }
+                add(
+                    ProfilePost(
+                        id = po.optString("id"),
+                        userId = po.optString("userId"),
+                        mediaType = po.optString("mediaType", "IMAGE"),
+                        fileId = po.optString("fileId"),
+                        thumbFileId = po.optString("thumbFileId").takeIf { it.isNotBlank() && it != "null" },
+                        caption = po.optString("caption"),
+                        createdAt = po.optLong("createdAt"),
+                        likeCount = po.optInt("likeCount"),
+                        likedByMe = po.optBoolean("likedByMe"),
+                        comments = cmts
+                    )
+                )
+            }
+        }
+        return UserProfileWall(
+            userId = u.optString("id"),
+            username = u.optString("username"),
+            displayName = u.optString("displayName"),
+            avatarColor = u.optLong("avatarColor", 0xFF22D3EE),
+            avatarFileId = u.optString("avatarFileId").takeIf { it.isNotBlank() && it != "null" },
+            isOnline = u.optBoolean("isOnline"),
+            lastSeenAt = u.optLong("lastSeenAt"),
+            bio = p.optString("bio"),
+            coverFileId = p.optString("coverFileId").takeIf { it.isNotBlank() && it != "null" },
+            friendCount = p.optInt("friendCount"),
+            postCount = p.optInt("postCount", posts.size),
+            isFriend = p.optBoolean("isFriend"),
+            posts = posts
+        )
+    }
+
+    suspend fun getUserProfile(baseUrl: String, token: String, userId: String): Result<UserProfileWall> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/profile/$userId").header("Authorization", "Bearer $token").get().build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val serverErr = runCatching { JSONObject(raw).optString("error") }.getOrNull().orEmpty()
+                    error(serverErr.ifBlank { "Không tải được trang cá nhân (HTTP ${resp.code})" })
+                }
+                parseUserProfileWall(JSONObject(raw).getJSONObject("profile"))
+            }
+        }
+    }
+
+    suspend fun updateMyProfile(baseUrl: String, token: String, bio: String? = null, coverFileId: String? = null, clearCover: Boolean = false): Result<UserProfileWall> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().apply {
+                if (bio != null) put("bio", bio)
+                if (coverFileId != null) put("coverFileId", coverFileId)
+                if (clearCover) put("clearCover", true)
+            }.toString()
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/profile/me").header("Authorization", "Bearer $token").post(body.toRequestBody(jsonMediaType)).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("Không cập nhật được trang cá nhân")
+                parseUserProfileWall(JSONObject(resp.body?.string().orEmpty()).getJSONObject("profile"))
+            }
+        }
+    }
+
+    suspend fun createProfilePost(
+        baseUrl: String,
+        token: String,
+        mediaType: String,
+        fileId: String,
+        caption: String,
+        thumbFileId: String? = null
+    ): Result<UserProfileWall> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().apply {
+                put("mediaType", mediaType)
+                put("fileId", fileId)
+                put("caption", caption)
+                if (!thumbFileId.isNullOrBlank()) put("thumbFileId", thumbFileId)
+            }.toString()
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/profile/posts").header("Authorization", "Bearer $token").post(body.toRequestBody(jsonMediaType)).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("Không đăng được bài")
+                parseUserProfileWall(JSONObject(resp.body?.string().orEmpty()).getJSONObject("profile"))
+            }
+        }
+    }
+
+    suspend fun deleteProfilePost(baseUrl: String, token: String, postId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/profile/posts/$postId/delete").header("Authorization", "Bearer $token").post("{}".toRequestBody(jsonMediaType)).build()
+            client.newCall(req).execute().use { resp -> if (!resp.isSuccessful) error("Không xóa được bài đăng") }
+        }
+    }
+
+    suspend fun toggleProfilePostLike(baseUrl: String, token: String, postId: String): Result<Pair<Int, Boolean>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/profile/posts/$postId/like").header("Authorization", "Bearer $token").post("{}".toRequestBody(jsonMediaType)).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("Không thả tim được")
+                val o = JSONObject(resp.body?.string().orEmpty())
+                o.optInt("likeCount") to o.optBoolean("likedByMe")
+            }
+        }
+    }
+
+    suspend fun addProfilePostComment(baseUrl: String, token: String, postId: String, content: String): Result<ProfilePostComment> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("content", content).toString()
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/profile/posts/$postId/comments").header("Authorization", "Bearer $token").post(body.toRequestBody(jsonMediaType)).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("Không bình luận được")
+                val co = JSONObject(resp.body?.string().orEmpty()).getJSONObject("comment")
+                ProfilePostComment(
+                    id = co.optString("id"),
+                    userId = co.optString("userId"),
+                    displayName = co.optString("displayName", "Người dùng"),
+                    avatarColor = co.optLong("avatarColor", 0xFF22D3EE),
+                    avatarFileId = co.optString("avatarFileId").takeIf { it.isNotBlank() && it != "null" },
+                    content = co.optString("content"),
+                    createdAt = co.optLong("createdAt")
+                )
+            }
+        }
+    }
+
+    suspend fun deleteProfilePostComment(baseUrl: String, token: String, postId: String, commentId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("${normalizeBaseUrl(baseUrl)}/api/profile/posts/$postId/comments/$commentId/delete")
+                .header("Authorization", "Bearer $token")
+                .post("{}".toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("Không xóa được bình luận")
+            }
+        }
+    }
+
+    suspend fun getStories(baseUrl: String, token: String): Result<List<StoryItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/stories").header("Authorization", "Bearer $token").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("Không tải được Story")
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("stories") ?: org.json.JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        val vArr = o.optJSONArray("viewers") ?: org.json.JSONArray()
+                        val viewers = buildList {
+                            for (j in 0 until vArr.length()) {
+                                val vo = vArr.getJSONObject(j)
+                                add(
+                                    StoryViewer(
+                                        userId = vo.optString("userId"),
+                                        displayName = vo.optString("displayName", "Người dùng"),
+                                        avatarColor = vo.optLong("avatarColor", 0xFF22D3EE),
+                                        avatarFileId = vo.optString("avatarFileId").takeIf { it.isNotBlank() && it != "null" },
+                                        viewedAt = vo.optLong("viewedAt")
+                                    )
+                                )
+                            }
+                        }
+                        add(
+                            StoryItem(
+                                id = o.optString("id"),
+                                userId = o.optString("userId"),
+                                username = o.optString("username"),
+                                displayName = o.optString("displayName", "Người dùng"),
+                                avatarColor = o.optLong("avatarColor", 0xFF22D3EE),
+                                avatarFileId = o.optString("avatarFileId").takeIf { it.isNotBlank() && it != "null" },
+                                mediaType = o.optString("mediaType", "IMAGE"),
+                                fileId = o.optString("fileId"),
+                                thumbFileId = o.optString("thumbFileId").takeIf { it.isNotBlank() && it != "null" },
+                                caption = o.optString("caption"),
+                                musicTitle = o.optString("musicTitle"),
+                                musicArtist = o.optString("musicArtist"),
+                                musicPreviewUrl = o.optString("musicPreviewUrl"),
+                                musicArtworkUrl = o.optString("musicArtworkUrl"),
+                                createdAt = o.optLong("createdAt"),
+                                expiresAt = o.optLong("expiresAt"),
+                                viewCount = o.optInt("viewCount"),
+                                viewedByMe = o.optBoolean("viewedByMe"),
+                                viewers = viewers,
+                                myReaction = o.optString("myReaction").takeIf { it.isNotBlank() && it != "null" },
+                                reactions = parseReactions(o.optJSONArray("reactions"))
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun reactToStory(
+        baseUrl: String,
+        token: String,
+        storyId: String,
+        emoji: String
+    ): Result<Pair<String?, List<ReactionEntry>>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("emoji", emoji).toString()
+            val req = Request.Builder()
+                .url("${normalizeBaseUrl(baseUrl)}/api/stories/$storyId/react")
+                .header("Authorization", "Bearer $token")
+                .post(body.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val json = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrDefault(JSONObject())
+                if (!resp.isSuccessful) error(json.optString("error", "Không thể thả cảm xúc"))
+                val myR = json.optString("myReaction").takeIf { it.isNotBlank() && it != "null" }
+                myR to parseReactions(json.optJSONArray("reactions"))
+            }
+        }
+    }
+
+    suspend fun createStory(
+        baseUrl: String,
+        token: String,
+        mediaType: String,
+        fileId: String,
+        caption: String = "",
+        thumbFileId: String? = null,
+        musicTitle: String = "",
+        musicArtist: String = "",
+        musicPreviewUrl: String = "",
+        musicArtworkUrl: String = ""
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().apply {
+                put("mediaType", mediaType)
+                put("fileId", fileId)
+                put("caption", caption)
+                if (!thumbFileId.isNullOrBlank()) put("thumbFileId", thumbFileId)
+                if (musicTitle.isNotBlank()) put("musicTitle", musicTitle)
+                if (musicArtist.isNotBlank()) put("musicArtist", musicArtist)
+                if (musicPreviewUrl.isNotBlank()) put("musicPreviewUrl", musicPreviewUrl)
+                if (musicArtworkUrl.isNotBlank()) put("musicArtworkUrl", musicArtworkUrl)
+            }.toString()
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/stories").header("Authorization", "Bearer $token").post(body.toRequestBody(jsonMediaType)).build()
+            client.newCall(req).execute().use { resp -> if (!resp.isSuccessful) error("Không đăng được Story") }
+        }
+    }
+
+    suspend fun markStoryViewed(baseUrl: String, token: String, storyId: String): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/stories/$storyId/view").header("Authorization", "Bearer $token").post("{}".toRequestBody(jsonMediaType)).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("Lỗi")
+                JSONObject(resp.body?.string().orEmpty()).optInt("viewCount")
+            }
+        }
+    }
+
+    suspend fun deleteStory(baseUrl: String, token: String, storyId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/stories/$storyId/delete").header("Authorization", "Bearer $token").post("{}".toRequestBody(jsonMediaType)).build()
+            client.newCall(req).execute().use { resp -> if (!resp.isSuccessful) error("Không xóa được Story") }
+        }
+    }
+
+    suspend fun getFeed(baseUrl: String, token: String): Result<List<FeedPost>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("${normalizeBaseUrl(baseUrl)}/api/feed").header("Authorization", "Bearer $token").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("Không tải được bảng tin")
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("posts") ?: org.json.JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val po = arr.getJSONObject(i)
+                        val cmtsArr = po.optJSONArray("comments") ?: org.json.JSONArray()
+                        val cmts = buildList {
+                            for (j in 0 until cmtsArr.length()) {
+                                val co = cmtsArr.getJSONObject(j)
+                                add(
+                                    ProfilePostComment(
+                                        id = co.optString("id"),
+                                        userId = co.optString("userId"),
+                                        displayName = co.optString("displayName", "Người dùng"),
+                                        avatarColor = co.optLong("avatarColor", 0xFF22D3EE),
+                                        avatarFileId = co.optString("avatarFileId").takeIf { it.isNotBlank() && it != "null" },
+                                        content = co.optString("content"),
+                                        createdAt = co.optLong("createdAt")
+                                    )
+                                )
+                            }
+                        }
+                        add(
+                            FeedPost(
+                                id = po.optString("id"),
+                                userId = po.optString("userId"),
+                                authorName = po.optString("authorName", "Người dùng"),
+                                authorUsername = po.optString("authorUsername"),
+                                authorAvatarColor = po.optLong("authorAvatarColor", 0xFF22D3EE),
+                                authorAvatarFileId = po.optString("authorAvatarFileId").takeIf { it.isNotBlank() && it != "null" },
+                                mediaType = po.optString("mediaType", "IMAGE"),
+                                fileId = po.optString("fileId"),
+                                thumbFileId = po.optString("thumbFileId").takeIf { it.isNotBlank() && it != "null" },
+                                caption = po.optString("caption"),
+                                createdAt = po.optLong("createdAt"),
+                                likeCount = po.optInt("likeCount"),
+                                likedByMe = po.optBoolean("likedByMe"),
+                                comments = cmts
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
+

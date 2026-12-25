@@ -21,7 +21,6 @@ import kotlinx.coroutines.launch
 
 class ZagerBackgroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val seenMessageIds = HashSet<String>()
     private var startedCollectors = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -65,8 +64,25 @@ class ZagerBackgroundService : Service() {
         serviceScope.launch {
             ZagerApp.api.events.collect { event ->
                 val settings = ZagerApp.prefs.settings.value
-                if (!settings.notificationsEnabled) return@collect
                 val meId = ZagerApp.prefs.getSavedUserId()
+
+                when (event) {
+                    is RealtimeEvent.CallEnd -> {
+                        CallAudioHelper.stopAll()
+                        NotificationHelper.cancelIncomingCallNotification(applicationContext, event.callId)
+                        return@collect
+                    }
+
+                    is RealtimeEvent.CallReject -> {
+                        CallAudioHelper.stopAll()
+                        NotificationHelper.cancelIncomingCallNotification(applicationContext, event.callId)
+                        return@collect
+                    }
+
+                    else -> Unit
+                }
+
+                if (!settings.notificationsEnabled) return@collect
 
                 when (event) {
                     is RealtimeEvent.NewMessage -> {
@@ -76,7 +92,6 @@ class ZagerBackgroundService : Service() {
                             ZagerApp.prefs.saveLastNotificationMessageTime(meId, friendId, msg.timestamp)
                         }
                         if (msg.fromUserId == meId) return@collect
-                        if (!seenMessageIds.add(msg.id)) return@collect
                         if (ZagerApp.prefs.isChatMuted(friendId)) return@collect
 
                         val viewingSameChat = ZagerApp.isAppInForeground &&
@@ -96,19 +111,69 @@ class ZagerBackgroundService : Service() {
                                 title = event.senderName,
                                 messagePreview = preview,
                                 friendId = friendId,
-                                timestamp = msg.timestamp
+                                timestamp = msg.timestamp,
+                                avatarFileId = event.senderAvatarFileId,
+                                messageId = msg.id
                             )
+                        }
+                    }
+
+                    is RealtimeEvent.GroupMessage -> {
+                        val gm = event.message
+                        if (gm.fromUserId == meId) return@collect
+                        val viewingSameGroup = ZagerApp.isAppInForeground &&
+                            ZagerApp.activeGroupId == gm.groupId
+                        if (!viewingSameGroup) {
+                            val preview = when (gm.type) {
+                                MessageType.TEXT -> gm.content
+                                MessageType.IMAGE -> "[Hình ảnh] ${gm.fileName ?: ""}"
+                                MessageType.VIDEO -> "[Video] ${gm.fileName ?: ""}"
+                                MessageType.AUDIO -> "[Tin thoại]"
+                                MessageType.FILE -> "[Tệp] ${gm.fileName ?: ""}"
+                                else -> gm.content
+                            }
+                            NotificationHelper.showMessageNotification(
+                                context = applicationContext,
+                                title = "${event.senderName} (Nhóm)",
+                                messagePreview = preview,
+                                friendId = "group_${gm.groupId}",
+                                timestamp = gm.timestamp,
+                                messageId = "g_${gm.id}",
+                                groupId = gm.groupId
+                            )
+                        }
+                    }
+
+                    is RealtimeEvent.NotificationNew -> {
+                        if (!ZagerApp.isAppInForeground) {
+                            val n = event.notification
+                            if (!ZagerApp.prefs.isChatMuted(n.actorId)) {
+                                NotificationHelper.showActivityNotification(
+                                    context = applicationContext,
+                                    title = n.actorName,
+                                    body = n.body,
+                                    friendId = n.actorId,
+                                    avatarFileId = n.actorAvatarFileId,
+                                    avatarColor = n.actorAvatarColor,
+                                    dedupKey = "act:${n.actorId}:${n.body.trim().hashCode()}"
+                                )
+                            }
                         }
                     }
 
                     is RealtimeEvent.CallInvite -> {
                         if (!ZagerApp.isAppInForeground) {
-                            NotificationHelper.showIncomingCallNotification(
-                                context = applicationContext,
-                                callId = event.offer.callId,
-                                callerName = event.offer.fromDisplayName,
-                                isVideo = event.offer.isVideo
-                            )
+                            if (NotificationHelper.hasNotificationPermission(applicationContext)) {
+                                NotificationHelper.showIncomingCallNotification(
+                                    context = applicationContext,
+                                    callId = event.offer.callId,
+                                    callerId = event.offer.fromUserId,
+                                    callerName = event.offer.fromDisplayName,
+                                    isVideo = event.offer.isVideo
+                                )
+                            } else {
+                                CallAudioHelper.startIncomingRing(applicationContext)
+                            }
                         }
                     }
 
@@ -133,13 +198,15 @@ class ZagerBackgroundService : Service() {
                 }
 
                 // Persisted timestamps let a restarted service report messages missed while
-                // Xiaomi/Android had killed the app process.
+                // Xiaomi/Android had killed the app process. Only poll REST when WS is down
+                // (or once on startup) to avoid burning Cloudflare DO SQLite row-read quota.
                 val notificationsEnabled = ZagerApp.prefs.settings.value.notificationsEnabled
-                val mayNotify = notificationsEnabled && !ZagerApp.isAppInForeground
+                val mayNotify = notificationsEnabled && !ZagerApp.isAppInForeground && !ZagerApp.api.wsConnected.value
                 val userId = ZagerApp.prefs.getSavedUserId()
-                if (!userId.isNullOrBlank() && notificationsEnabled && (mayNotify || !initializedSnapshot)) {
+                if (!userId.isNullOrBlank() && notificationsEnabled && !ZagerApp.api.isQuotaPaused() && (mayNotify || !initializedSnapshot)) {
                     ZagerApp.api.getFriends(ZagerPreferences.DEFAULT_SERVER_URL, token).onSuccess { list ->
                         for (friend in list) {
+                            ZagerApp.prefs.saveFriendAvatarFileId(friend.id, friend.avatarFileId)
                             val previous = ZagerApp.prefs.getLastNotificationMessageTime(userId, friend.id)
                             val isNewIncomingMessage = friend.lastMessageTime > previous &&
                                 !friend.lastMessage.startsWith("Bạn: ")
@@ -161,7 +228,8 @@ class ZagerBackgroundService : Service() {
                                         messagePreview = preview,
                                         friendId = friend.id,
                                         avatarColor = friend.avatarColor,
-                                        timestamp = friend.lastMessageTime
+                                        timestamp = friend.lastMessageTime,
+                                        avatarFileId = friend.avatarFileId
                                     )
                                 }
                                 ZagerApp.prefs.saveLastNotificationMessageTime(userId, friend.id, friend.lastMessageTime)
@@ -171,7 +239,7 @@ class ZagerBackgroundService : Service() {
                     }
                 }
 
-                delay(15_000L)
+                delay(60_000L)
             }
         }
     }

@@ -112,6 +112,7 @@ data class ChatMessage(
     val type: MessageType,
     val content: String,
     val fileId: String? = null,
+    val thumbFileId: String? = null,
     val fileName: String? = null,
     val fileSizeBytes: Long = 0L,
     val mimeType: String? = null,
@@ -186,14 +187,6 @@ data class IncomingP2PFileOffer(
     val mimeType: String
 )
 
-data class ReminderItem(
-    val id: Long,
-    val title: String,
-    val note: String,
-    val triggerTimeMillis: Long,
-    val isDone: Boolean
-)
-
 data class SystemBroadcast(
     val id: String,
     val title: String,
@@ -207,6 +200,260 @@ data class ServerAppConfig(
     val maintenanceMessage: String = "",
     val allowRegistration: Boolean = true,
     val minVersionCode: Int = 0,
+    val forceUpdate: Boolean = false,
     val updateUrl: String = "",
     val updateMessage: String = ""
+)
+
+data class ReactionEntry(
+    val userId: String,
+    val displayName: String,
+    val avatarColor: Long,
+    val avatarFileId: String? = null,
+    val emoji: String,
+    val createdAt: Long
+)
+
+data class UserNote(
+    val userId: String,
+    val username: String,
+    val displayName: String,
+    val avatarColor: Long,
+    val avatarFileId: String? = null,
+    val text: String,
+    val musicTitle: String = "",
+    val musicArtist: String = "",
+    val musicPreviewUrl: String = "",
+    val musicArtworkUrl: String = "",
+    val updatedAt: Long,
+    val expiresAt: Long,
+    val myReaction: String? = null,
+    val reactions: List<ReactionEntry> = emptyList()
+)
+
+data class MusicTrack(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val artworkUrl: String = "",
+    val previewUrl: String = "",
+    val sourceType: String = "itunes",
+    val youtubeId: String = "",
+    val fileId: String = "",
+    val durationSec: Int = 0,
+    val votes: List<String> = emptyList(),
+    val addedBy: String = ""
+)
+
+data class ListenListener(
+    val userId: String,
+    val displayName: String,
+    val avatarFileId: String? = null
+)
+
+data class ListenPlaylist(
+    val id: String,
+    val name: String,
+    val tracks: List<MusicTrack> = emptyList(),
+    val updatedAt: Long = 0L
+)
+
+data class LyricLine(
+    val timeMs: Long,
+    val text: String
+)
+
+data class LyricsResult(
+    val syncedLines: List<LyricLine> = emptyList(),
+    val plainLyrics: String = "",
+    val trackName: String = "",
+    val artistName: String = ""
+)
+
+data class PersonalSticker(
+    val id: String,
+    val fileId: String,
+    val label: String,
+    val createdAt: Long
+)
+
+data class ChatFolder(
+    val id: String,
+    val name: String,
+    val targets: List<String>,
+    val createdAt: Long
+)
+
+data class ScheduledMessageItem(
+    val id: String,
+    val targetKind: String,
+    val targetId: String,
+    val content: String,
+    val sendAt: Long,
+    val status: String
+)
+
+data class GroupPollOption(
+    val index: Int,
+    val text: String,
+    val voterIds: List<String>
+)
+
+data class GroupPoll(
+    val id: String,
+    val groupId: String,
+    val creatorId: String,
+    val creatorName: String,
+    val question: String,
+    val multiSelect: Boolean,
+    val createdAt: Long,
+    val options: List<GroupPollOption>
+)
+
+data class GroupReadReceipt(
+    val userId: String,
+    val displayName: String,
+    val avatarFileId: String? = null,
+    val lastReadAt: Long
+)
+
+data class ProfilePostComment(
+    val id: String,
+    val userId: String,
+    val displayName: String,
+    val avatarColor: Long,
+    val avatarFileId: String? = null,
+    val content: String,
+    val createdAt: Long
+)
+
+data class ProfilePost(
+    val id: String,
+    val userId: String,
+    val mediaType: String,
+    val fileId: String,
+    val thumbFileId: String? = null,
+    val caption: String,
+    val createdAt: Long,
+    val likeCount: Int,
+    val likedByMe: Boolean,
+    val comments: List<ProfilePostComment>
+)
+
+data class StoryViewer(
+    val userId: String,
+    val displayName: String,
+    val avatarColor: Long,
+    val avatarFileId: String? = null,
+    val viewedAt: Long
+)
+
+data class StoryItem(
+    val id: String,
+    val userId: String,
+    val username: String,
+    val displayName: String,
+    val avatarColor: Long,
+    val avatarFileId: String? = null,
+    val mediaType: String,
+    val fileId: String,
+    val thumbFileId: String? = null,
+    val caption: String,
+    val musicTitle: String = "",
+    val musicArtist: String = "",
+    val musicPreviewUrl: String = "",
+    val musicArtworkUrl: String = "",
+    val createdAt: Long,
+    val expiresAt: Long,
+    val viewCount: Int,
+    val viewedByMe: Boolean,
+    val viewers: List<StoryViewer> = emptyList(),
+    val myReaction: String? = null,
+    val reactions: List<ReactionEntry> = emptyList()
+)
+
+data class ListenTogetherState(
+    val roomKey: String = "",
+    val friendId: String? = null,
+    val groupId: String? = null,
+    val hostUserId: String = "",
+    val hostName: String = "",
+    val hostOnly: Boolean = false,
+    val loopMode: String = "off",
+    val shuffle: Boolean = false,
+    val currentTrack: MusicTrack,
+    val queue: List<MusicTrack> = emptyList(),
+    val listeners: List<ListenListener> = emptyList(),
+    val isPlaying: Boolean = true,
+    val positionMs: Long = 0L,
+    val updatedAt: Long = System.currentTimeMillis(),
+    val joined: Boolean = true,
+    val showMv: Boolean = false
+)
+
+data class FeedPost(
+    val id: String,
+    val userId: String,
+    val authorName: String,
+    val authorUsername: String,
+    val authorAvatarColor: Long,
+    val authorAvatarFileId: String? = null,
+    val mediaType: String,
+    val fileId: String,
+    val thumbFileId: String? = null,
+    val caption: String,
+    val createdAt: Long,
+    val likeCount: Int,
+    val likedByMe: Boolean,
+    val comments: List<ProfilePostComment> = emptyList()
+)
+
+data class UserProfileWall(
+    val userId: String,
+    val username: String,
+    val displayName: String,
+    val avatarColor: Long,
+    val avatarFileId: String? = null,
+    val isOnline: Boolean,
+    val lastSeenAt: Long,
+    val bio: String,
+    val coverFileId: String? = null,
+    val friendCount: Int,
+    val postCount: Int,
+    val isFriend: Boolean,
+    val posts: List<ProfilePost>
+)
+
+data class AddFriendResult(
+    val status: String, // "PENDING" | "FRIENDS"
+    val friend: Friend? = null,
+    val requestId: String? = null,
+    val message: String = ""
+)
+
+data class FriendRequestItem(
+    val id: String,
+    val userId: String,
+    val username: String,
+    val displayName: String,
+    val avatarColor: Long,
+    val avatarFileId: String? = null,
+    val direction: String, // "INCOMING" | "OUTGOING"
+    val status: String,
+    val createdAt: Long
+)
+
+data class NotificationItem(
+    val id: String,
+    val type: String, // FRIEND_REQUEST | FRIEND_ACCEPTED | NEW_POST | POST_LIKE | POST_COMMENT | NEW_STORY
+    val targetId: String? = null,
+    val body: String,
+    val isRead: Boolean,
+    val createdAt: Long,
+    val actorId: String,
+    val actorUsername: String,
+    val actorName: String,
+    val actorAvatarColor: Long,
+    val actorAvatarFileId: String? = null,
+    val requestStatus: String? = null
 )

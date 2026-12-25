@@ -9,3 +9,8 @@ class_name = "ZagerHub"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["ZagerHub"]
+
+# Bỏ comment 3 dòng dưới sau khi bật R2 trên Cloudflare Dashboard và tạo bucket zager-media
+# [[r2_buckets]]
+# binding = "ZAGER_R2"
+# bucket_name = "zager-media"

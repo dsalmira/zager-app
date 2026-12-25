@@ -134,8 +134,16 @@ class ZagerPreferences(context: Context) {
     fun saveUploadSession(key: String, fileId: String) { prefs.edit().putString("upload_$key", fileId).apply() }
     fun clearUploadSession(key: String) { prefs.edit().remove("upload_$key").apply() }
 
+    private fun sanitizeSoundUri(raw: String?): String {
+        val s = raw?.trim().orEmpty()
+        if (s.isEmpty() || s == "default") return "default"
+        if (s.startsWith("content://settings/system/notification_s") && s.length < 44) return "default"
+        if (s.startsWith("content://settings/system/ringtone") && s.length < 34) return "default"
+        return s
+    }
+
     fun saveChatNotificationPreferences(userId: String, friendId: String, muted: Boolean, hidePreview: Boolean, sound: String = "default") {
-        prefs.edit().putBoolean("chat_muted_${userId}_$friendId", muted).putBoolean("chat_hide_preview_${userId}_$friendId", hidePreview).putString("chat_sound_${userId}_$friendId", sound).apply()
+        prefs.edit().putBoolean("chat_muted_${userId}_$friendId", muted).putBoolean("chat_hide_preview_${userId}_$friendId", hidePreview).putString("chat_sound_${userId}_$friendId", sanitizeSoundUri(sound)).apply()
     }
 
     fun isChatMuted(friendId: String): Boolean {
@@ -150,7 +158,7 @@ class ZagerPreferences(context: Context) {
 
     fun getChatNotificationSound(friendId: String): String {
         val userId = getSavedUserId() ?: return "default"
-        return prefs.getString("chat_sound_${userId}_$friendId", "default") ?: "default"
+        return sanitizeSoundUri(prefs.getString("chat_sound_${userId}_$friendId", "default"))
     }
 
     fun loadCachedMessages(userId: String, friendId: String): List<ChatMessage> {
@@ -223,39 +231,35 @@ class ZagerPreferences(context: Context) {
             .apply()
     }
 
-    fun loadReminders(): List<ReminderItem> {
-        val raw = prefs.getString(KEY_REMINDERS, "[]") ?: "[]"
-        val arr = runCatching { JSONArray(raw) }.getOrElse { JSONArray() }
-        val result = mutableListOf<ReminderItem>()
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            result.add(
-                ReminderItem(
-                    id = obj.optLong("id"),
-                    title = obj.optString("title"),
-                    note = obj.optString("note"),
-                    triggerTimeMillis = obj.optLong("triggerTimeMillis"),
-                    isDone = obj.optBoolean("isDone")
-                )
-            )
-        }
-        return result.sortedBy { it.triggerTimeMillis }
+    fun getLockedChatKeys(): Set<String> = prefs.getStringSet(KEY_LOCKED_CHATS, emptySet())?.toSet() ?: emptySet()
+
+    fun isChatLocked(chatKey: String): Boolean = chatKey in getLockedChatKeys()
+
+    fun toggleChatLocked(chatKey: String): Boolean {
+        val next = getLockedChatKeys().toMutableSet()
+        val nowLocked = if (chatKey in next) { next.remove(chatKey); false } else { next.add(chatKey); true }
+        prefs.edit().putStringSet(KEY_LOCKED_CHATS, next).apply()
+        return nowLocked
     }
 
-    fun saveReminders(list: List<ReminderItem>) {
-        val arr = JSONArray()
-        list.forEach { item ->
-            arr.put(
-                JSONObject().apply {
-                    put("id", item.id)
-                    put("title", item.title)
-                    put("note", item.note)
-                    put("triggerTimeMillis", item.triggerTimeMillis)
-                    put("isDone", item.isDone)
-                }
-            )
-        }
-        prefs.edit().putString(KEY_REMINDERS, arr.toString()).apply()
+    fun getChatLockPin(): String = prefs.getString(KEY_CHAT_LOCK_PIN, "") ?: ""
+
+    fun setChatLockPin(pin: String) {
+        prefs.edit().putString(KEY_CHAT_LOCK_PIN, pin.trim()).apply()
+    }
+
+    fun saveFriendAvatarFileId(friendId: String, avatarFileId: String?) {
+        if (friendId.isBlank()) return
+        val key = friendAvatarKey(friendId)
+        val clean = avatarFileId?.takeIf { it.isNotBlank() && it != "null" }
+        val editor = prefs.edit()
+        if (clean == null) editor.remove(key) else editor.putString(key, clean)
+        editor.apply()
+    }
+
+    fun getFriendAvatarFileId(friendId: String): String? {
+        if (friendId.isBlank()) return null
+        return prefs.getString(friendAvatarKey(friendId), null)?.takeIf { it.isNotBlank() && it != "null" }
     }
 
     companion object {
@@ -269,12 +273,14 @@ class ZagerPreferences(context: Context) {
         private const val KEY_PUSH_TOKEN = "fcm_push_token"
         private const val KEY_APP_PIN_HASH = "app_pin_sha256"
         private const val KEY_APP_PIN_SALT = "app_pin_salt"
-        private const val KEY_REMINDERS = "reminders_json"
+        private const val KEY_LOCKED_CHATS = "locked_chat_keys"
+        private const val KEY_CHAT_LOCK_PIN = "chat_lock_pin"
 
         private fun lastNotificationMessageKey(userId: String, friendId: String) =
             "last_notification_message_${userId}_$friendId"
         private fun draftKey(userId: String, friendId: String) = "draft_${userId}_$friendId"
         private fun offlineQueueKey(userId: String) = "offline_queue_$userId"
         private fun chatCacheKey(userId: String, friendId: String) = "chat_cache_${userId}_$friendId"
+        private fun friendAvatarKey(friendId: String) = "friend_avatar_$friendId"
     }
 }

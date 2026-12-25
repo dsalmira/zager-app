@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -104,7 +106,6 @@ fun FriendsScreen(
     typingUsers: Set<String> = emptySet(),
     resolveFileUrl: (String) -> String = { "" },
     wsConnected: Boolean,
-    pendingReminderCount: Int,
     onRefresh: () -> Unit,
     onSelectFriend: (Friend) -> Unit,
     onSelectGroup: (GroupInfo) -> Unit = {},
@@ -117,25 +118,49 @@ fun FriendsScreen(
     onTogglePinGroup: (GroupInfo) -> Unit = {},
     onToggleMuteGroup: (GroupInfo) -> Unit = {},
     onSearchUsers: suspend (String) -> Result<List<SearchUserResult>>,
-    onAddFriendByUsername: suspend (String) -> Result<Friend>,
+    onAddFriendByUsername: suspend (String) -> Result<com.zager.app.data.AddFriendResult>,
     onOpenReminders: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenGroups: () -> Unit,
     onSearchMessages: suspend (String) -> Result<List<ChatMessage>>,
     onOpenCallHistory: () -> Unit,
     pendingAddUsername: String?,
-    onConsumeScannedUsername: () -> Unit
+    onConsumeScannedUsername: () -> Unit,
+    notes: List<com.zager.app.data.UserNote> = emptyList(),
+    stories: List<com.zager.app.data.StoryItem> = emptyList(),
+    onUpdateMyNote: (text: String, musicTitle: String, musicArtist: String, musicPreviewUrl: String, musicArtworkUrl: String) -> Unit = { _, _, _, _, _ -> },
+    onSearchMusic: suspend (String) -> Result<List<com.zager.app.data.MusicTrack>> = { Result.success(emptyList()) },
+    onReplyToNote: (friendId: String, noteText: String, replyText: String) -> Unit = { _, _, _ -> },
+    onReactToNote: (ownerId: String, emoji: String) -> Unit = { _, _ -> },
+    onAddStoryClick: () -> Unit = {},
+    onStoryViewed: (String) -> Unit = {},
+    onReactToStory: (storyId: String, emoji: String) -> Unit = { _, _ -> },
+    onDeleteStory: (String) -> Unit = {},
+    onOpenFeed: () -> Unit = {},
+    typingModes: Map<String, String> = emptyMap(),
+    folders: List<com.zager.app.data.ChatFolder> = emptyList(),
+    onCreateFolder: (String, List<String>) -> Unit = { _, _ -> },
+    onDeleteFolder: (String) -> Unit = {},
+    lockedChatKeys: Set<String> = emptySet(),
+    onToggleLockChat: (String) -> Unit = {},
+    unreadNotifCount: Int = 0,
+    onUnfriend: (Friend) -> Unit = {},
+    onOpenMyProfile: () -> Unit = {},
+    onOpenUserProfile: (String) -> Unit = {}
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var showAddDialog by remember { mutableStateOf(false) }
     var addDialogInitialUsername by remember { mutableStateOf("") }
     var unreadOnly by remember { mutableStateOf(false) }
     var attachmentsOnly by remember { mutableStateOf(false) }
+    var activeFolderId by remember { mutableStateOf<String?>(null) }
+    var showCreateFolder by remember { mutableStateOf(false) }
     var messageResults by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
     var actionFriend by remember { mutableStateOf<Friend?>(null) }
     var actionGroup by remember { mutableStateOf<GroupInfo?>(null) }
     var confirmClearTarget by remember { mutableStateOf<Pair<String, Any>?>(null) }
     var confirmLeaveGroup by remember { mutableStateOf<GroupInfo?>(null) }
+    var confirmUnfriend by remember { mutableStateOf<Friend?>(null) }
     var renameGroupTarget by remember { mutableStateOf<GroupInfo?>(null) }
     var renameGroupText by remember { mutableStateOf("") }
 
@@ -154,21 +179,27 @@ fun FriendsScreen(
     }
 
     val mediaTypes = remember { setOf(MessageType.IMAGE, MessageType.VIDEO, MessageType.AUDIO, MessageType.FILE) }
-    val filteredFriends = remember(friends, searchQuery, unreadOnly, attachmentsOnly) {
+    val activeFolder = remember(folders, activeFolderId) { folders.firstOrNull { it.id == activeFolderId } }
+    val filteredFriends = remember(friends, searchQuery, unreadOnly, attachmentsOnly, activeFolder) {
         val q = searchQuery.trim()
         val matching = if (q.isEmpty()) friends
         else friends.filter {
             it.displayName.contains(q, ignoreCase = true) ||
                 it.username.contains(q, ignoreCase = true)
         }
-        matching.filter { (!unreadOnly || it.unreadCount > 0) && (!attachmentsOnly || it.lastMessageType in mediaTypes) }
+        matching.filter {
+            (!unreadOnly || it.unreadCount > 0) &&
+                (!attachmentsOnly || it.lastMessageType in mediaTypes) &&
+                (activeFolder == null || "dm:${it.id}" in activeFolder.targets)
+        }
     }
-    val filteredGroups = remember(groups, searchQuery, unreadOnly, attachmentsOnly) {
+    val filteredGroups = remember(groups, searchQuery, unreadOnly, attachmentsOnly, activeFolder) {
         val q = searchQuery.trim()
         if (unreadOnly) return@remember emptyList()
         groups.filter { g ->
             (q.isEmpty() || g.name.contains(q, ignoreCase = true)) &&
-                (!attachmentsOnly || g.lastMessageType in mediaTypes)
+                (!attachmentsOnly || g.lastMessageType in mediaTypes) &&
+                (activeFolder == null || "group:${g.id}" in activeFolder.targets)
         }
     }
     val conversations = remember(filteredFriends, filteredGroups) {
@@ -176,59 +207,80 @@ fun FriendsScreen(
             .sortedWith(compareByDescending<MainConversationItem> { it.pinned }.thenByDescending { it.lastMessageTime })
     }
 
+    var confirmDeleteFolder by remember { mutableStateOf<com.zager.app.data.ChatFolder?>(null) }
+
+    SoftGlassBackdrop {
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+                    containerColor = Color.Transparent,
+                    titleContentColor = MaterialTheme.colorScheme.onBackground,
+                    actionIconContentColor = MaterialTheme.colorScheme.onBackground
                 ),
                 title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clickable { onOpenMyProfile() }
+                    ) {
                         AvatarBadge(
                             name = currentUser.displayName,
                             color = Color(currentUser.avatarColor),
                             sizeDp = 36,
                             avatarUrl = currentUser.avatarFileId?.let(resolveFileUrl)
                         )
-                        Spacer(modifier = Modifier.width(12.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Column {
                             Text(
                                 text = "Zager",
                                 style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
                             )
                             Text(
                                 text = if (wsConnected) "@${currentUser.username} • Trực tuyến"
                                 else "@${currentUser.username} • Đang kết nối...",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (wsConnected) Color(0xFF22C55E) else MaterialTheme.colorScheme.error
+                                color = if (wsConnected) Color(0xFF22C55E) else MaterialTheme.colorScheme.error,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 },
                 actions = {
-                    IconButton(onClick = onOpenCallHistory) { Icon(Icons.Rounded.Call, contentDescription = "Lịch sử cuộc gọi") }
-                    IconButton(onClick = onOpenGroups) { Icon(Icons.Rounded.Group, contentDescription = "Nhóm chat") }
-                    IconButton(onClick = onRefresh) {
-                        Icon(imageVector = Icons.Rounded.Refresh, contentDescription = "Làm mới")
+                    IconButton(onClick = onOpenCallHistory, modifier = Modifier.size(36.dp)) { Icon(Icons.Rounded.Call, contentDescription = "Lịch sử cuộc gọi", modifier = Modifier.size(20.dp)) }
+                    IconButton(onClick = onOpenGroups, modifier = Modifier.size(36.dp)) { Icon(Icons.Rounded.Group, contentDescription = "Nhóm chat", modifier = Modifier.size(20.dp)) }
+                    IconButton(onClick = onRefresh, modifier = Modifier.size(36.dp)) {
+                        Icon(imageVector = Icons.Rounded.Refresh, contentDescription = "Làm mới", modifier = Modifier.size(20.dp))
                     }
-                    IconButton(onClick = onOpenReminders) {
-                        Box {
-                            Icon(imageVector = Icons.Rounded.Notifications, contentDescription = "Nhắc nhở")
-                            if (pendingReminderCount > 0) {
+                    IconButton(onClick = onOpenReminders, modifier = Modifier.size(36.dp)) {
+                        Box(modifier = Modifier.size(28.dp), contentAlignment = Alignment.Center) {
+                            Icon(imageVector = Icons.Rounded.Notifications, contentDescription = "Thông báo", modifier = Modifier.size(20.dp))
+                            if (unreadNotifCount > 0) {
                                 Box(
                                     modifier = Modifier
-                                        .size(9.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary)
                                         .align(Alignment.TopEnd)
-                                )
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFEF4444))
+                                        .padding(horizontal = 4.dp, vertical = 0.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (unreadNotifCount > 99) "99+" else unreadNotifCount.toString(),
+                                        color = Color.White,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        lineHeight = 11.sp
+                                    )
+                                }
                             }
                         }
                     }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(imageVector = Icons.Rounded.Settings, contentDescription = "Cài đặt")
+                    IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
+                        Icon(imageVector = Icons.Rounded.Settings, contentDescription = "Cài đặt", modifier = Modifier.size(20.dp))
                     }
                 }
             )
@@ -244,175 +296,290 @@ fun FriendsScreen(
             }
         }
     ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
+        var pullRefreshing by remember { mutableStateOf(false) }
+        val pullScope = androidx.compose.runtime.rememberCoroutineScope()
+        androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+            isRefreshing = pullRefreshing,
+            onRefresh = {
+                pullRefreshing = true
+                onRefresh()
+                pullScope.launch {
+                    kotlinx.coroutines.delay(650)
+                    pullRefreshing = false
+                }
+            },
+            modifier = Modifier.fillMaxSize().padding(innerPadding)
         ) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("Tìm bạn bè, nhóm hoặc tin nhắn...") },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 88.dp)
+        ) {
+            item(key = "main_header") {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Tìm bạn bè, nhóm hoặc tin nhắn...") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        singleLine = true,
+                        shape = SoftGlassFieldShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
                     )
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-            )
 
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = unreadOnly, onClick = { unreadOnly = !unreadOnly }, label = { Text("Chưa đọc") })
-                FilterChip(selected = attachmentsOnly, onClick = { attachmentsOnly = !attachmentsOnly }, label = { Text("Có tệp") })
+                    NotesStripRow(
+                        currentUser = currentUser,
+                        notes = notes,
+                        stories = stories,
+                        resolveFileUrl = resolveFileUrl,
+                        onUpdateMyNote = onUpdateMyNote,
+                        onSearchMusic = onSearchMusic,
+                        onReplyToNote = onReplyToNote,
+                        onReactToNote = onReactToNote,
+                        onAddStoryClick = onAddStoryClick,
+                        onStoryViewed = onStoryViewed,
+                        onReactToStory = onReactToStory,
+                        onDeleteStory = onDeleteStory,
+                        onOpenFriendChat = { uid -> friends.firstOrNull { it.id == uid }?.let(onSelectFriend) }
+                    )
+
+                    SoftGlassCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .springPress { onOpenFeed() },
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text("📰", fontSize = 18.sp)
+                            Column {
+                                Text("Bảng tin", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+                                Text("Bài mới bạn bè", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            }
+                        }
+                    }
+
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(selected = !unreadOnly && !attachmentsOnly && activeFolderId == null, onClick = { unreadOnly = false; attachmentsOnly = false; activeFolderId = null }, label = { Text("Tất cả") })
+                        FilterChip(selected = unreadOnly, onClick = { unreadOnly = !unreadOnly }, label = { Text("Chưa đọc") })
+                        FilterChip(selected = attachmentsOnly, onClick = { attachmentsOnly = !attachmentsOnly }, label = { Text("Có tệp") })
+                        folders.forEach { fld ->
+                            FilterChip(
+                                selected = activeFolderId == fld.id,
+                                onClick = { activeFolderId = if (activeFolderId == fld.id) null else fld.id },
+                                label = { Text("📂 ${fld.name}") },
+                                trailingIcon = {
+                                    Text(
+                                        "✕",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable { confirmDeleteFolder = fld }
+                                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                                    )
+                                }
+                            )
+                        }
+                        FilterChip(selected = false, onClick = { showCreateFolder = true }, label = { Text("+ Thư mục") })
+                    }
+                }
             }
 
             if (searchQuery.trim().length >= 2) {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {
-                    item(key = "hdr_conv") {
+                item(key = "hdr_conv") {
+                    Text(
+                        text = "Cuộc trò chuyện khớp (${conversations.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
+                    )
+                }
+                if (conversations.isEmpty()) {
+                    item(key = "empty_friends") {
                         Text(
-                            text = "Cuộc trò chuyện khớp (${conversations.size})",
-                            style = MaterialTheme.typography.labelMedium,
+                            text = "Không có cuộc trò chuyện phù hợp.",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
                         )
                     }
-                    if (conversations.isEmpty()) {
-                        item(key = "empty_friends") {
-                            Text(
-                                text = "Không có cuộc trò chuyện phù hợp.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
+                } else {
+                    items(conversations, key = { it.key }) { item ->
+                        when (item) {
+                            is MainConversationItem.Direct -> FriendRow(
+                                friend = item.friend,
+                                isTyping = item.friend.id in typingUsers,
+                                typingMode = typingModes[item.friend.id] ?: "typing",
+                                avatarUrl = item.friend.avatarFileId?.let(resolveFileUrl),
+                                onClick = { onSelectFriend(item.friend) },
+                                onLongClick = { actionFriend = item.friend }
+                            )
+                            is MainConversationItem.Group -> GroupConversationRow(
+                                group = item.group,
+                                avatarUrl = item.group.avatarFileId?.let(resolveFileUrl),
+                                onClick = { onSelectGroup(item.group) },
+                                onLongClick = { actionGroup = item.group }
                             )
                         }
-                    } else {
-                        items(conversations, key = { it.key }) { item ->
-                            when (item) {
-                                is MainConversationItem.Direct -> FriendRow(
-                                    friend = item.friend,
-                                    isTyping = item.friend.id in typingUsers,
-                                    avatarUrl = item.friend.avatarFileId?.let(resolveFileUrl),
-                                    onClick = { onSelectFriend(item.friend) },
-                                    onLongClick = { actionFriend = item.friend }
-                                )
-                                is MainConversationItem.Group -> GroupConversationRow(
-                                    group = item.group,
-                                    avatarUrl = item.group.avatarFileId?.let(resolveFileUrl),
-                                    onClick = { onSelectGroup(item.group) },
-                                    onLongClick = { actionGroup = item.group }
-                                )
-                            }
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
-                                modifier = Modifier.padding(start = 78.dp, end = 16.dp)
-                            )
-                        }
-                    }
-                    item(key = "hdr_messages") {
-                        Text(
-                            text = "Kết quả tin nhắn (${messageResults.size})",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 6.dp)
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                            modifier = Modifier.padding(start = 78.dp, end = 16.dp)
                         )
                     }
-                    if (messageResults.isEmpty()) {
-                        item(key = "empty_messages") {
-                            Text(
-                                text = "Không tìm thấy tin nhắn phù hợp.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
-                            )
-                        }
-                    } else {
-                        items(messageResults, key = { "search_${it.id}" }) { message ->
-                            val peerId = if (message.fromUserId == currentUser.id) message.toUserId else message.fromUserId
-                            val peer = friends.firstOrNull { it.id == peerId }
-                            if (peer != null) {
-                                Column(Modifier.fillMaxWidth().clickable { onSelectFriend(peer) }.padding(horizontal = 18.dp, vertical = 10.dp)) {
-                                    Text(peer.displayName, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                                    Text(message.content.ifBlank { message.fileName ?: "Tệp đính kèm" }, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    Text(FileUtils.formatTimeShort(message.timestamp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                HorizontalDivider(Modifier.padding(start = 18.dp))
+                }
+                item(key = "hdr_messages") {
+                    Text(
+                        text = "Kết quả tin nhắn (${messageResults.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 6.dp)
+                    )
+                }
+                if (messageResults.isEmpty()) {
+                    item(key = "empty_messages") {
+                        Text(
+                            text = "Không tìm thấy tin nhắn phù hợp.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
+                        )
+                    }
+                } else {
+                    items(messageResults, key = { "search_${it.id}" }) { message ->
+                        val peerId = if (message.fromUserId == currentUser.id) message.toUserId else message.fromUserId
+                        val peer = friends.firstOrNull { it.id == peerId }
+                        if (peer != null) {
+                            Column(Modifier.fillMaxWidth().clickable { onSelectFriend(peer) }.padding(horizontal = 18.dp, vertical = 10.dp)) {
+                                Text(peer.displayName, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                                Text(message.content.ifBlank { message.fileName ?: "Tệp đính kèm" }, maxLines = 2, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onBackground)
+                                Text(FileUtils.formatTimeShort(message.timestamp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
+                            HorizontalDivider(Modifier.padding(start = 18.dp))
                         }
                     }
                 }
             } else {
-                Text(
-                    text = "Trò chuyện (${conversations.size})",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
-                )
-
+                item(key = "hdr_all_conv") {
+                    Text(
+                        text = "Trò chuyện (${conversations.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
+                    )
+                }
                 if (conversations.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Chưa có cuộc trò chuyện nào.\nNhấn nút + ở góc dưới để tìm @username kết bạn hoặc bấm biểu tượng Nhóm để tạo nhóm.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 88.dp)
-                    ) {
-                        items(conversations, key = { it.key }) { item ->
-                            when (item) {
-                                is MainConversationItem.Direct -> FriendRow(
-                                    friend = item.friend,
-                                    isTyping = item.friend.id in typingUsers,
-                                    avatarUrl = item.friend.avatarFileId?.let(resolveFileUrl),
-                                    onClick = { onSelectFriend(item.friend) },
-                                    onLongClick = { actionFriend = item.friend }
-                                )
-                                is MainConversationItem.Group -> GroupConversationRow(
-                                    group = item.group,
-                                    avatarUrl = item.group.avatarFileId?.let(resolveFileUrl),
-                                    onClick = { onSelectGroup(item.group) },
-                                    onLongClick = { actionGroup = item.group }
-                                )
-                            }
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
-                                modifier = Modifier.padding(start = 78.dp, end = 16.dp)
+                    item(key = "empty_all_conv") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 48.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Chưa có cuộc trò chuyện nào.\nNhấn nút + ở góc dưới để tìm @username kết bạn hoặc bấm biểu tượng Nhóm để tạo nhóm.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium
                             )
                         }
+                    }
+                } else {
+                    items(conversations, key = { it.key }) { item ->
+                        when (item) {
+                            is MainConversationItem.Direct -> FriendRow(
+                                friend = item.friend,
+                                isTyping = item.friend.id in typingUsers,
+                                typingMode = typingModes[item.friend.id] ?: "typing",
+                                avatarUrl = item.friend.avatarFileId?.let(resolveFileUrl),
+                                onClick = { onSelectFriend(item.friend) },
+                                onLongClick = { actionFriend = item.friend }
+                            )
+                            is MainConversationItem.Group -> GroupConversationRow(
+                                group = item.group,
+                                avatarUrl = item.group.avatarFileId?.let(resolveFileUrl),
+                                onClick = { onSelectGroup(item.group) },
+                                onLongClick = { actionGroup = item.group }
+                            )
+                        }
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                            modifier = Modifier.padding(start = 78.dp, end = 16.dp)
+                        )
                     }
                 }
             }
         }
+        }
+    }
+
+    confirmDeleteFolder?.let { fld ->
+        SoftGlassDialog(
+            onDismissRequest = { confirmDeleteFolder = null },
+            title = { Text("Xóa thư mục") },
+            text = { Text("Bạn có muốn xóa thư mục \"${fld.name}\" khỏi danh sách không?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (activeFolderId == fld.id) activeFolderId = null
+                    onDeleteFolder(fld.id)
+                    confirmDeleteFolder = null
+                }) { Text("Xóa", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteFolder = null }) { Text("Hủy") }
+            }
+        )
+    }
+
+    if (showCreateFolder) {
+        ChatFolderDialog(
+            friends = friends,
+            groups = groups,
+            onCreate = onCreateFolder,
+            onDismiss = { showCreateFolder = false }
+        )
     }
 
     actionFriend?.let { friend ->
-        AlertDialog(
+        val isLocked = "dm:${friend.id}" in lockedChatKeys
+        SoftGlassDialog(
             onDismissRequest = { actionFriend = null },
             title = { Text(friend.displayName) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { onOpenUserProfile(friend.id); actionFriend = null }, modifier = Modifier.fillMaxWidth()) {
+                        Text("🏠 Xem trang cá nhân", modifier = Modifier.fillMaxWidth())
+                    }
                     TextButton(onClick = { onTogglePinFriend(friend); actionFriend = null }, modifier = Modifier.fillMaxWidth()) {
                         Text(if (friend.pinned) "Bỏ ghim cuộc trò chuyện" else "Ghim lên đầu danh sách", modifier = Modifier.fillMaxWidth())
                     }
                     TextButton(onClick = { onToggleMuteFriend(friend); actionFriend = null }, modifier = Modifier.fillMaxWidth()) {
                         Text(if (friend.muted) "Bật lại thông báo" else "Tắt thông báo", modifier = Modifier.fillMaxWidth())
                     }
+                    TextButton(onClick = { onToggleLockChat("dm:${friend.id}"); actionFriend = null }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (isLocked) "🔓 Mở khóa đoạn chat" else "🔒 Khóa đoạn chat bằng mã PIN", modifier = Modifier.fillMaxWidth())
+                    }
                     TextButton(onClick = { confirmClearTarget = "dm" to friend; actionFriend = null }, modifier = Modifier.fillMaxWidth()) {
                         Text("Xóa tin nhắn (chỉ phía bạn)", color = MaterialTheme.colorScheme.error, modifier = Modifier.fillMaxWidth())
+                    }
+                    TextButton(onClick = { confirmUnfriend = friend; actionFriend = null }, modifier = Modifier.fillMaxWidth()) {
+                        Text("💔 Hủy kết bạn", color = MaterialTheme.colorScheme.error, modifier = Modifier.fillMaxWidth())
                     }
                 }
             },
@@ -420,9 +587,24 @@ fun FriendsScreen(
         )
     }
 
+    confirmUnfriend?.let { friend ->
+        SoftGlassConfirmDialog(
+            title = "Hủy kết bạn với ${friend.displayName}?",
+            message = "Hai bạn sẽ không còn trong danh sách bạn bè. Lịch sử tin nhắn vẫn được giữ nguyên.",
+            confirmText = "Hủy kết bạn",
+            destructive = true,
+            onDismiss = { confirmUnfriend = null },
+            onConfirm = {
+                onUnfriend(friend)
+                confirmUnfriend = null
+            }
+        )
+    }
+
     actionGroup?.let { group ->
         val canRename = canUserEditGroupInfo(group, currentUser.id)
-        AlertDialog(
+        val isLocked = "group:${group.id}" in lockedChatKeys
+        SoftGlassDialog(
             onDismissRequest = { actionGroup = null },
             title = { Text(group.name) },
             text = {
@@ -442,6 +624,9 @@ fun FriendsScreen(
                     TextButton(onClick = { onToggleMuteGroup(group); actionGroup = null }, modifier = Modifier.fillMaxWidth()) {
                         Text(if (group.muted) "Bật thông báo nhóm" else "Tắt thông báo nhóm", modifier = Modifier.fillMaxWidth())
                     }
+                    TextButton(onClick = { onToggleLockChat("group:${group.id}"); actionGroup = null }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (isLocked) "🔓 Mở khóa nhóm" else "🔒 Khóa nhóm bằng mã PIN", modifier = Modifier.fillMaxWidth())
+                    }
                     TextButton(onClick = { confirmClearTarget = "group" to group; actionGroup = null }, modifier = Modifier.fillMaxWidth()) {
                         Text("Xóa tin nhắn (chỉ phía bạn)", color = MaterialTheme.colorScheme.error, modifier = Modifier.fillMaxWidth())
                     }
@@ -456,7 +641,7 @@ fun FriendsScreen(
 
     confirmClearTarget?.let { (kind, target) ->
         val label = if (kind == "dm") (target as Friend).displayName else (target as GroupInfo).name
-        AlertDialog(
+        SoftGlassDialog(
             onDismissRequest = { confirmClearTarget = null },
             title = { Text("Xóa tin nhắn?") },
             text = { Text("Lịch sử đoạn chat với \"$label\" sẽ chỉ bị xóa trên máy bạn. Người khác vẫn giữ nguyên.") },
@@ -472,7 +657,7 @@ fun FriendsScreen(
     }
 
     confirmLeaveGroup?.let { group ->
-        AlertDialog(
+        SoftGlassDialog(
             onDismissRequest = { confirmLeaveGroup = null },
             title = { Text("Rời nhóm \"${group.name}\"?") },
             text = { Text("Bạn sẽ không còn nhận tin nhắn từ nhóm này. Nếu bạn là trưởng nhóm, quyền trưởng nhóm sẽ được chuyển cho thành viên khác.") },
@@ -486,11 +671,11 @@ fun FriendsScreen(
     }
 
     renameGroupTarget?.let { group ->
-        AlertDialog(
+        SoftGlassDialog(
             onDismissRequest = { renameGroupTarget = null },
             title = { Text("Đổi tên nhóm") },
             text = {
-                OutlinedTextField(
+                OutlinedTextField(shape = SoftGlassFieldShape, 
                     value = renameGroupText,
                     onValueChange = { renameGroupText = it },
                     label = { Text("Tên nhóm mới") },
@@ -517,6 +702,7 @@ fun FriendsScreen(
             onAddFriend = { uname -> onAddFriendByUsername(uname) }
         )
     }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -524,6 +710,7 @@ fun FriendsScreen(
 private fun FriendRow(
     friend: Friend,
     isTyping: Boolean = false,
+    typingMode: String = "typing",
     avatarUrl: String?,
     onClick: () -> Unit,
     onLongClick: () -> Unit
@@ -577,7 +764,11 @@ private fun FriendRow(
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = if (isTyping) "Đang nhập..." else friend.lastMessage,
+                    text = when {
+                        isTyping && typingMode == "recording" -> "🎙️ Đang ghi âm..."
+                        isTyping -> "Đang nhập..."
+                        else -> friend.lastMessage
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = if (isTyping) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     fontWeight = if (isTyping) FontWeight.Medium else FontWeight.Normal,
@@ -708,7 +899,7 @@ private fun SearchAndAddFriendDialog(
     initialQuery: String,
     resolveFileUrl: (String) -> String,
     onSearchUsers: suspend (String) -> Result<List<SearchUserResult>>,
-    onAddFriend: suspend (String) -> Result<Friend>
+    onAddFriend: suspend (String) -> Result<com.zager.app.data.AddFriendResult>
 ) {
     val scope = rememberCoroutineScope()
     var query by remember(initialQuery) { mutableStateOf(initialQuery) }
@@ -727,7 +918,7 @@ private fun SearchAndAddFriendDialog(
             .onFailure { statusText = it.message }
     }
 
-    AlertDialog(
+    SoftGlassDialog(
         onDismissRequest = onDismiss,
         title = { Text("Tìm bạn bè trên Zager") },
         text = {
@@ -737,7 +928,7 @@ private fun SearchAndAddFriendDialog(
                     onValueChange = { query = it; statusText = null },
                     label = { Text("Nhập tên hoặc @username") },
                     singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = SoftGlassFieldShape,
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (statusText != null) {
@@ -795,8 +986,11 @@ private fun SearchAndAddFriendDialog(
                                         onClick = {
                                             scope.launch {
                                                 val added = onAddFriend(u.username)
-                                                added.onSuccess {
-                                                    statusText = "Đã kết bạn với @${u.username}"
+                                                added.onSuccess { res ->
+                                                    statusText = res.message.ifBlank {
+                                                        if (res.status == "PENDING") "Đã gửi lời mời kết bạn tới @${u.username}, đang chờ đồng ý"
+                                                        else "Đã kết bạn với @${u.username}"
+                                                    }
                                                     onSearchUsers(query).onSuccess { results = it }
                                                 }.onFailure { statusText = it.message }
                                             }

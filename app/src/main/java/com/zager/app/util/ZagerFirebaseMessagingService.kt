@@ -21,11 +21,91 @@ class ZagerFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         val data = message.data
-        val friendId = data["friendId"] ?: return
         val prefs = ZagerPreferences(applicationContext)
-        if (prefs.isChatMuted(friendId)) return
-        val title = data["title"] ?: "Tin nhắn Zager"
-        val body = if (prefs.shouldHideChatPreview(friendId)) "Bạn có tin nhắn mới" else data["body"] ?: "Bạn có tin nhắn mới"
-        NotificationHelper.showMessageNotification(applicationContext, title, body, friendId)
+        val kind = data["kind"] ?: "message"
+        val avatarFileId = data["avatarFileId"]?.takeIf { it.isNotBlank() && it != "null" }
+
+        when (kind) {
+            "call_invite" -> {
+                val callId = data["callId"].orEmpty()
+                if (callId.isBlank()) return
+                val callerId = data["callerId"] ?: data["friendId"].orEmpty()
+                val callerName = data["callerName"] ?: data["title"] ?: "Cuộc gọi Zager"
+                val isVideo = data["isVideo"] == "1" || data["isVideo"].equals("true", ignoreCase = true)
+                if (NotificationHelper.hasNotificationPermission(applicationContext)) {
+                    NotificationHelper.showIncomingCallNotification(
+                        context = applicationContext,
+                        callId = callId,
+                        callerId = callerId,
+                        callerName = callerName,
+                        isVideo = isVideo,
+                        avatarFileId = avatarFileId
+                    )
+                } else {
+                    CallAudioHelper.startIncomingRing(applicationContext)
+                }
+            }
+
+            "call_end" -> {
+                val callId = data["callId"].orEmpty()
+                CallAudioHelper.stopAll()
+                if (callId.isNotBlank()) {
+                    NotificationHelper.cancelIncomingCallNotification(applicationContext, callId)
+                    ZagerApp.pendingIncomingCallDismiss.value = callId
+                }
+            }
+
+            "activity" -> {
+                if (!prefs.settings.value.notificationsEnabled) return
+                if (ZagerApp.isAppInForeground || ZagerApp.api.wsConnected.value) return
+                val friendId = data["friendId"].orEmpty()
+                if (friendId.isNotBlank() && prefs.isChatMuted(friendId)) return
+                val title = data["title"] ?: "Hoạt động Zager"
+                val body = data["body"] ?: "Có hoạt động mới trên Zager"
+                NotificationHelper.showActivityNotification(
+                    context = applicationContext,
+                    title = title,
+                    body = body,
+                    friendId = friendId,
+                    avatarFileId = avatarFileId
+                )
+            }
+
+            else -> {
+                if (!prefs.settings.value.notificationsEnabled) return
+                val groupId = data["groupId"]?.takeIf { it.isNotBlank() && it != "null" }
+                val rawFriendId = data["friendId"]?.takeIf { it.isNotBlank() && it != "null" }
+                if (groupId == null) {
+                    val friendId = rawFriendId ?: return
+                    if (prefs.isChatMuted(friendId)) return
+                    if (ZagerApp.isAppInForeground && ZagerApp.activeChatFriendId == friendId) return
+                    val title = data["title"] ?: "Tin nhắn Zager"
+                    val body = if (prefs.shouldHideChatPreview(friendId)) "Bạn có tin nhắn mới" else data["body"] ?: "Bạn có tin nhắn mới"
+                    val messageId = data["messageId"]?.takeIf { it.isNotBlank() && it != "null" }
+                    NotificationHelper.showMessageNotification(
+                        context = applicationContext,
+                        title = title,
+                        messagePreview = body,
+                        friendId = friendId,
+                        avatarFileId = avatarFileId,
+                        messageId = messageId
+                    )
+                } else {
+                    if (ZagerApp.isAppInForeground && ZagerApp.activeGroupId == groupId) return
+                    val title = data["title"] ?: "Tin nhắn nhóm Zager"
+                    val body = data["body"] ?: "Bạn có tin nhắn nhóm mới"
+                    val messageId = data["messageId"]?.takeIf { it.isNotBlank() && it != "null" }
+                    NotificationHelper.showMessageNotification(
+                        context = applicationContext,
+                        title = title,
+                        messagePreview = body,
+                        friendId = "group_$groupId",
+                        avatarFileId = avatarFileId,
+                        messageId = messageId,
+                        groupId = groupId
+                    )
+                }
+            }
+        }
     }
 }

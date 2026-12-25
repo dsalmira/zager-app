@@ -2,6 +2,7 @@ package com.zager.app.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.media.RingtoneManager
 import android.net.Uri
@@ -57,6 +58,7 @@ import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -94,15 +96,27 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.material.icons.rounded.Delete
+import kotlinx.coroutines.delay
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -132,27 +146,76 @@ fun ChatScreen(
     onLoadOlder: () -> Unit = {},
     chatPreferences: ChatPreferences = ChatPreferences(),
     onChatPreferencesChange: (ChatPreferences) -> Unit = {},
+    onPickWallpaperImage: (Uri) -> Unit = {},
     onBlockUser: () -> Unit = {},
     onClearMessages: () -> Unit = {},
     onGalleryOpen: (String) -> Unit = {},
     friendIsTyping: Boolean = false,
+    friendTypingMode: String = "typing",
     connectionActive: Boolean = true,
     onTypingChanged: (Boolean) -> Unit = {},
+    onRecordingChanged: (Boolean) -> Unit = {},
     onSendMedia: (type: MessageType, uri: Uri) -> Unit,
     onSendP2PFile: (uri: Uri) -> Unit,
     onStartCall: (isVideo: Boolean) -> Unit,
-    chatFontSize: String = "medium"
+    chatFontSize: String = "medium",
+    allFriends: List<Friend> = emptyList(),
+    allGroups: List<com.zager.app.data.GroupInfo> = emptyList(),
+    stickers: List<com.zager.app.data.PersonalSticker> = emptyList(),
+    scheduledMessages: List<com.zager.app.data.ScheduledMessageItem> = emptyList(),
+    onForwardMessage: (ChatMessage, List<Pair<String, String>>) -> Unit = { _, _ -> },
+    onSendSticker: (com.zager.app.data.PersonalSticker) -> Unit = {},
+    onAddSticker: (Uri) -> Unit = {},
+    onDeleteSticker: (com.zager.app.data.PersonalSticker) -> Unit = {},
+    onScheduleMessage: (String, Int) -> Unit = { _, _ -> },
+    onCancelScheduled: (String) -> Unit = {},
+    onOpenFriendProfile: () -> Unit = {},
+    onUnfriend: () -> Unit = {},
+    listenTogetherState: com.zager.app.data.ListenTogetherState? = null,
+    listenPositionMs: Long = 0L,
+    listenDurationMs: Long = 0L,
+    listenVolume: Float = 0.85f,
+    listenReactions: List<Pair<Long, String>> = emptyList(),
+    onSearchYoutube: suspend (String) -> Result<List<com.zager.app.data.MusicTrack>> = { Result.success(emptyList()) },
+    onSearchMusic: suspend (String) -> Result<List<com.zager.app.data.MusicTrack>> = { Result.success(emptyList()) },
+    onUploadListenAudio: suspend (Uri, String) -> Result<com.zager.app.data.MusicTrack> = { _, _ -> Result.failure(Exception("Chưa hỗ trợ")) },
+    onListenVolumeChange: (Float) -> Unit = {},
+    onListenTogetherAction: (action: String, track: com.zager.app.data.MusicTrack?, positionMs: Long, extra: String?) -> Unit = { _, _, _, _ -> },
+    sleepTimerLabel: String = "",
+    onFetchLyrics: suspend (com.zager.app.data.MusicTrack) -> Result<com.zager.app.data.LyricsResult> = { Result.failure(Exception("Chưa hỗ trợ")) },
+    onLoadPlaylists: suspend () -> Result<List<com.zager.app.data.ListenPlaylist>> = { Result.success(emptyList()) },
+    onCreatePlaylist: suspend (String, List<com.zager.app.data.MusicTrack>) -> Result<com.zager.app.data.ListenPlaylist> = { _, _ -> Result.failure(Exception("Chưa hỗ trợ")) },
+    onAddToPlaylist: suspend (String, com.zager.app.data.MusicTrack) -> Result<com.zager.app.data.ListenPlaylist> = { _, _ -> Result.failure(Exception("Chưa hỗ trợ")) },
+    onDeletePlaylist: suspend (String) -> Result<Unit> = { Result.success(Unit) },
+    onUpdatePlaylistTracks: suspend (String, String, List<com.zager.app.data.MusicTrack>) -> Result<com.zager.app.data.ListenPlaylist> = { _, _, _ -> Result.failure(Exception("Chưa hỗ trợ")) },
+    onLoadPlaylistIntoRoom: (List<com.zager.app.data.MusicTrack>, Boolean) -> Unit = { _, _ -> },
+    onSetSleepTimerMinutes: (Int?) -> Unit = {},
+    onSetSleepAfterTrack: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val textFontSize = chatFontSp(chatFontSize)
     var inputText by remember(friend.id) { mutableStateOf(initialDraft) }
     var showEmojiBar by remember { mutableStateOf(false) }
+    var showListenPicker by remember { mutableStateOf(false) }
+    var showListenQueue by remember { mutableStateOf(false) }
+    var showLyrics by remember { mutableStateOf(false) }
+    var showSleepTimer by remember { mutableStateOf(false) }
+    var savePlaylistTrack by remember { mutableStateOf<com.zager.app.data.MusicTrack?>(null) }
+    var recordingLocked by remember { mutableStateOf(false) }
+    var recordingSeconds by remember { mutableIntStateOf(0) }
+    var waveformBars by remember { mutableStateOf(List(22) { 0.14f }) }
+    var micDragX by remember { mutableStateOf(0f) }
+    var micDragY by remember { mutableStateOf(0f) }
+    var showStickerDialog by remember { mutableStateOf(false) }
+    var showScheduleDialog by remember { mutableStateOf(false) }
+    var forwardMessageTarget by remember { mutableStateOf<ChatMessage?>(null) }
+    var selectedMessageBounds by remember { mutableStateOf<Rect?>(null) }
+    val clipboardManager = LocalClipboardManager.current
     var showProfileSheet by remember { mutableStateOf(false) }
     var pinnedIdx by remember { mutableIntStateOf(0) }
     var searchMatchIdx by remember { mutableIntStateOf(0) }
     var showAttachSheet by remember { mutableStateOf(false) }
     var showGallery by remember { mutableStateOf(false) }
-    var pendingImageToSend by remember { mutableStateOf<Uri?>(null) }
     var viewingMedia by remember { mutableStateOf<Pair<MessageType, Triple<String, String, String>>?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -170,6 +233,12 @@ fun ChatScreen(
     var recording by remember { mutableStateOf(false) }
     var audioRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var recordingFile by remember { mutableStateOf<File?>(null) }
+    var previewVoiceFile by remember(friend.id) { mutableStateOf<File?>(null) }
+    var previewDurationMs by remember(friend.id) { mutableIntStateOf(0) }
+    var previewPosMs by remember(friend.id) { mutableIntStateOf(0) }
+    var previewPlaying by remember(friend.id) { mutableStateOf(false) }
+    var previewWaveform by remember(friend.id) { mutableStateOf<List<Float>>(List(24) { 0.35f }) }
+    var previewPlayer by remember(friend.id) { mutableStateOf<MediaPlayer?>(null) }
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = (messages.lastIndex + if (messages.size >= 50) 1 else 0).coerceAtLeast(0),
         initialFirstVisibleItemScrollOffset = 10_000
@@ -189,12 +258,15 @@ fun ChatScreen(
             info.totalItemsCount == 0 || lastVisible >= info.totalItemsCount - 2
         }
     }
-    DisposableEffect(Unit) {
+    DisposableEffect(friend.id) {
         onDispose {
             runCatching { audioRecorder?.stop() }
             runCatching { audioRecorder?.release() }
             audioRecorder = null
             recording = false
+            runCatching { previewPlayer?.stop(); previewPlayer?.release() }
+            previewPlayer = null
+            previewVoiceFile?.let { runCatching { it.delete() } }
         }
     }
 
@@ -244,7 +316,7 @@ fun ChatScreen(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
         val uri = pendingCameraUri
-        if (success && uri != null) pendingImageToSend = uri
+        if (success && uri != null) onSendMedia(MessageType.IMAGE, uri)
     }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
@@ -259,13 +331,16 @@ fun ChatScreen(
         }
     }
 
-    val pickImageLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri -> pendingImageToSend = uri }
-
-    val pickVideoLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri -> uri?.let { onSendMedia(MessageType.VIDEO, it) } }
+    val pickMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        uris.forEach { uri ->
+            val mime = context.contentResolver.getType(uri).orEmpty()
+            if (mime.startsWith("video/")) onSendMedia(MessageType.VIDEO, uri)
+            else onSendMedia(MessageType.IMAGE, uri)
+        }
+    }
 
     val pickServerFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -290,6 +365,7 @@ fun ChatScreen(
             audioRecorder = recorder
             recordingFile = file
             recording = true
+            onRecordingChanged(true)
         }.onFailure { Toast.makeText(context, "Không thể bắt đầu ghi âm", Toast.LENGTH_SHORT).show() }
     }
     val audioPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -297,23 +373,140 @@ fun ChatScreen(
     }
     val ringtonePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val selected = result.data?.getParcelableExtra<Uri>(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)?.toString() ?: "default"
-        editablePreferences = editablePreferences.copy(notificationSound = selected)
+        val next = editablePreferences.copy(notificationSound = selected)
+        editablePreferences = next
+        onChatPreferencesChange(next)
+    }
+    val wallpaperImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onPickWallpaperImage(uri)
     }
 
-    fun stopAndSendVoiceNote() {
+    fun discardVoicePreview() {
+        runCatching { previewPlayer?.stop(); previewPlayer?.release() }
+        previewPlayer = null
+        previewPlaying = false
+        previewPosMs = 0
+        previewDurationMs = 0
+        previewVoiceFile?.let { runCatching { it.delete() } }
+        previewVoiceFile = null
+    }
+
+    fun stopRecordingForPreview() {
         val recorder = audioRecorder ?: return
         runCatching { recorder.stop() }
         runCatching { recorder.release() }
         audioRecorder = null
         recording = false
-        recordingFile?.let { file ->
-            runCatching { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file) }
-                .onSuccess { onSendMedia(MessageType.AUDIO, it) }
-        }
+        recordingLocked = false
+        micDragX = 0f
+        micDragY = 0f
+        onRecordingChanged(false)
+        val file = recordingFile
         recordingFile = null
+        if (file == null || !file.exists() || file.length() < 512L) {
+            file?.let { runCatching { it.delete() } }
+            Toast.makeText(context, "Bản ghi quá ngắn", Toast.LENGTH_SHORT).show()
+            return
+        }
+        discardVoicePreview()
+        previewWaveform = waveformBars
+        previewVoiceFile = file
+        previewDurationMs = runCatching {
+            val mp = MediaPlayer().apply { setDataSource(file.absolutePath); prepare() }
+            val d = mp.duration.coerceAtLeast(1000)
+            mp.release()
+            d
+        }.getOrDefault((recordingSeconds * 1000).coerceAtLeast(1000))
+        previewPosMs = 0
+    }
+
+    fun toggleVoicePreviewPlay() {
+        val file = previewVoiceFile ?: return
+        val existing = previewPlayer
+        if (existing != null && previewPlaying) {
+            runCatching { existing.pause() }
+            previewPlaying = false
+            return
+        }
+        if (existing != null) {
+            runCatching { existing.start(); previewPlaying = true }
+            return
+        }
+        runCatching {
+            val mp = MediaPlayer().apply {
+                setDataSource(file.absolutePath)
+                setOnCompletionListener {
+                    previewPlaying = false
+                    previewPosMs = 0
+                    runCatching { seekTo(0) }
+                }
+                prepare()
+                if (previewPosMs in 1 until duration) seekTo(previewPosMs)
+                start()
+            }
+            previewDurationMs = mp.duration.coerceAtLeast(1000)
+            previewPlayer = mp
+            previewPlaying = true
+        }.onFailure { Toast.makeText(context, "Không phát lại được bản ghi", Toast.LENGTH_SHORT).show() }
+    }
+
+    fun sendVoicePreview() {
+        val file = previewVoiceFile ?: return
+        runCatching { previewPlayer?.stop(); previewPlayer?.release() }
+        previewPlayer = null
+        previewPlaying = false
+        previewPosMs = 0
+        previewDurationMs = 0
+        previewVoiceFile = null
+        runCatching { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file) }
+            .onSuccess { onSendMedia(MessageType.AUDIO, it) }
+            .onFailure { Toast.makeText(context, "Không gửi được tin thoại", Toast.LENGTH_SHORT).show() }
+    }
+
+    LaunchedEffect(previewPlaying) {
+        while (previewPlaying) {
+            val mp = previewPlayer ?: break
+            runCatching { previewPosMs = mp.currentPosition.coerceIn(0, previewDurationMs.coerceAtLeast(1)) }
+            delay(80L)
+        }
+    }
+
+    fun cancelVoiceRecording() {
+        val recorder = audioRecorder
+        runCatching { recorder?.stop() }
+        runCatching { recorder?.release() }
+        audioRecorder = null
+        recordingFile?.let { runCatching { it.delete() } }
+        recordingFile = null
+        recording = false
+        recordingLocked = false
+        micDragX = 0f
+        micDragY = 0f
+        onRecordingChanged(false)
+        Toast.makeText(context, "Đã hủy ghi âm", Toast.LENGTH_SHORT).show()
+    }
+
+    LaunchedEffect(recording) {
+        if (!recording) {
+            recordingSeconds = 0
+            waveformBars = List(22) { 0.14f }
+            return@LaunchedEffect
+        }
+        var ticks = 0
+        while (recording) {
+            val amp = runCatching { audioRecorder?.maxAmplitude ?: 0 }.getOrDefault(0)
+            val norm = (amp / 18_000f).coerceIn(0.12f, 1f)
+            waveformBars = waveformBars.drop(1) + norm
+            ticks++
+            if (ticks % 16 == 0) recordingSeconds += 1
+            delay(60L)
+        }
     }
 
     Scaffold(
+        modifier = if (selectedMessage != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            Modifier.blur(14.dp)
+        } else Modifier,
         containerColor = chatBackground ?: MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
@@ -328,7 +521,7 @@ fun ChatScreen(
                 title = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.clickable { showProfileSheet = true }
+                        modifier = Modifier.clickable { onOpenFriendProfile() }
                     ) {
                         AvatarBadge(
                             name = friend.displayName,
@@ -348,6 +541,7 @@ fun ChatScreen(
                             Text(
                                 text = when {
                                     !connectionActive -> "Đang kết nối lại…"
+                                    friendIsTyping && friendTypingMode == "recording" -> "🎙️ Đang ghi âm…"
                                     friendIsTyping -> "Đang nhập…"
                                     friend.isOnline -> "Đang trực tuyến"
                                     else -> formatLastSeenVi(friend.lastSeenAt)
@@ -359,6 +553,9 @@ fun ChatScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showListenPicker = true }) {
+                        Text("🎧", fontSize = 18.sp)
+                    }
                     IconButton(onClick = { searchQuery = if (searchQuery.isBlank()) " " else "" }) {
                         Icon(imageVector = Icons.Rounded.Search, contentDescription = "Tìm trong cuộc trò chuyện")
                     }
@@ -445,7 +642,152 @@ fun ChatScreen(
                         }
                     }
 
-                    Row(
+                    if (recording) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            IconButton(onClick = { cancelVoiceRecording() }, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Rounded.Delete, contentDescription = "Hủy ghi âm", tint = MaterialTheme.colorScheme.error)
+                            }
+                            Text(
+                                text = "%d:%02d".format(recordingSeconds / 60, recordingSeconds % 60),
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                            Row(
+                                modifier = Modifier.weight(1f).height(26.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                waveformBars.forEach { bar ->
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height((4 + bar * 20f).dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(MaterialTheme.colorScheme.error)
+                                    )
+                                }
+                            }
+                            if (recordingLocked) {
+                                Text("🔒", fontSize = 14.sp)
+                            } else {
+                                Text(
+                                    if (micDragX < -50f) "← Hủy" else "← Hủy · ↑ Khóa",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 10.sp
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary)
+                                    .clickable { stopRecordingForPreview() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = "Dừng & nghe thử",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    } else if (previewVoiceFile != null) {
+                        val progress = if (previewDurationMs > 0) (previewPosMs.toFloat() / previewDurationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            IconButton(onClick = { discardVoicePreview() }, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Rounded.Delete, contentDescription = "Xóa bản ghi", tint = MaterialTheme.colorScheme.error)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
+                                    .clickable { toggleVoicePreviewPlay() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (previewPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (previewPlaying) "Tạm dừng" else "Nghe thử",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(28.dp)
+                                    .pointerInput(previewDurationMs) {
+                                        detectTapGestures { offset ->
+                                            val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                            val seekMs = (frac * previewDurationMs).toInt()
+                                            previewPosMs = seekMs
+                                            runCatching { previewPlayer?.seekTo(seekMs) }
+                                        }
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                val bars = previewWaveform.ifEmpty { List(22) { 0.35f } }
+                                bars.forEachIndexed { idx, amp ->
+                                    val filled = idx.toFloat() / bars.size.coerceAtLeast(1) <= progress
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height((5 + amp * 19f).dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(
+                                                if (filled) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.32f)
+                                            )
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "%d:%02d".format(
+                                    ((if (previewPlaying || previewPosMs > 0) previewPosMs else previewDurationMs) / 1000) / 60,
+                                    ((if (previewPlaying || previewPosMs > 0) previewPosMs else previewDurationMs) / 1000) % 60
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary)
+                                    .clickable { sendVoicePreview() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = "Gửi ghi âm",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    } else Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -475,31 +817,87 @@ fun ChatScreen(
 
                         Spacer(modifier = Modifier.width(8.dp))
 
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (inputText.isNotBlank()) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.surfaceVariant
+                        if (inputText.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary)
+                                    .clickable {
+                                        onSendText(inputText.trim(), replyMessage?.id)
+                                        inputText = ""
+                                        onDraftChange("")
+                                        replyMessage = null
+                                        showEmojiBar = false
+                                        onTypingChanged(false)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = "Gửi",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(20.dp)
                                 )
-                                .clickable(enabled = inputText.isNotBlank()) {
-                                    onSendText(inputText.trim(), replyMessage?.id)
-                                    inputText = ""
-                                    onDraftChange("")
-                                    replyMessage = null
-                                    showEmojiBar = false
-                                    onTypingChanged(false)
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = "Gửi",
-                                tint = if (inputText.isNotBlank()) MaterialTheme.colorScheme.onPrimary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .pointerInput(Unit) {
+                                        detectDragGestures(
+                                            onDragStart = {
+                                                micDragX = 0f
+                                                micDragY = 0f
+                                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                                    startAudioRecording()
+                                                } else {
+                                                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                if (recording && !recordingLocked) {
+                                                    if (micDragX < -110f) cancelVoiceRecording()
+                                                    else stopRecordingForPreview()
+                                                }
+                                                micDragX = 0f
+                                                micDragY = 0f
+                                            },
+                                            onDragCancel = {
+                                                if (recording && !recordingLocked) cancelVoiceRecording()
+                                                micDragX = 0f
+                                                micDragY = 0f
+                                            }
+                                        ) { change, amt ->
+                                            change.consume()
+                                            micDragX += amt.x
+                                            micDragY += amt.y
+                                            if (micDragY < -80f && recording) {
+                                                recordingLocked = true
+                                            } else if (micDragX < -120f && recording) {
+                                                cancelVoiceRecording()
+                                            }
+                                        }
+                                    }
+                                    .clickable {
+                                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                            recordingLocked = true
+                                            startAudioRecording()
+                                        } else {
+                                            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Mic,
+                                    contentDescription = "Ghi âm (chạm hoặc giữ kéo trái hủy / kéo lên khóa)",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -512,6 +910,41 @@ fun ChatScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            // Listen Together 2.0 synced player / late-join banner
+            if (listenTogetherState != null && listenTogetherState.groupId == null && listenTogetherState.friendId == friend.id) {
+                ListenTogetherBanner(
+                    state = listenTogetherState,
+                    currentUserId = currentUserId,
+                    positionMs = listenPositionMs,
+                    durationMs = listenDurationMs,
+                    volume = listenVolume,
+                    onJoin = { onListenTogetherAction("join", null, 0L, null) },
+                    onDismissInvite = { onListenTogetherAction("dismiss", null, 0L, null) },
+                    onTogglePlay = {
+                        val nextAct = if (listenTogetherState.isPlaying) "pause" else "resume"
+                        onListenTogetherAction(nextAct, listenTogetherState.currentTrack, listenPositionMs, null)
+                    },
+                    onSeek = { targetMs -> onListenTogetherAction("seek", null, targetMs, null) },
+                    onSkip = { onListenTogetherAction("skip", null, 0L, "force") },
+                    onResync = { onListenTogetherAction("resync", null, listenPositionMs, null) },
+                    onOpenQueue = { showListenQueue = true },
+                    onAddSong = { showListenPicker = true },
+                    onToggleMv = { onListenTogetherAction("toggle_mv", null, 0L, null) },
+                    onToggleHostOnly = { onListenTogetherAction("toggle_host_only", null, 0L, null) },
+                    onVolumeChange = onListenVolumeChange,
+                    onReact = { emoji -> onListenTogetherAction("react", null, 0L, emoji) },
+                    onCloseOrLeave = {
+                        val canClose = !listenTogetherState.hostOnly || listenTogetherState.hostUserId == currentUserId
+                        onListenTogetherAction(if (canClose) "close" else "leave", null, 0L, null)
+                    },
+                    sleepTimerLabel = sleepTimerLabel,
+                    onOpenLyrics = { showLyrics = true },
+                    onToggleLoop = { onListenTogetherAction("set_loop", null, 0L, null) },
+                    onToggleShuffle = { onListenTogetherAction("toggle_shuffle", null, 0L, null) },
+                    onSaveTrack = { savePlaylistTrack = listenTogetherState.currentTrack },
+                    onOpenSleepTimer = { showSleepTimer = true }
+                )
+            }
             if (pinnedMessages.isNotEmpty()) {
                 val safePinIdx = pinnedIdx.coerceIn(0, pinnedMessages.lastIndex)
                 val pinned = pinnedMessages[safePinIdx]
@@ -559,9 +992,35 @@ fun ChatScreen(
                     }
                 }
             }
+            androidx.compose.animation.AnimatedVisibility(visible = !connectionActive) {
+                Surface(
+                    color = Color(0xFFF59E0B).copy(alpha = 0.22f),
+                    contentColor = if (MaterialTheme.colorScheme.surface.red < 0.5f) Color(0xFFFEF3C7) else Color(0xFF92400E),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "⏳ Đang kết nối lại máy chủ…",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    )
+                }
+            }
             val messageMap = remember(messages) { messages.associateBy { it.id } }
             val dayLabels = remember(messages) { messages.map { formatDaySeparatorVi(it.timestamp) } }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (chatPreferences.wallpaper.startsWith("file:")) {
+                val wpFileId = chatPreferences.wallpaper.removePrefix("file:").trim()
+                if (wpFileId.isNotBlank()) {
+                    AsyncImage(
+                        model = resolveFileUrl(wpFileId),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f)))
+                }
+            }
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -607,6 +1066,7 @@ fun ChatScreen(
                                 fontSize = textFontSize,
                                 replyText = message.replyToMessageId?.let { replyId -> messageMap[replyId]?.content },
                                 fileUrl = fileUrl,
+                                resolveFileUrl = resolveFileUrl,
                                 onOpenImage = { url ->
                                     viewingMedia = MessageType.IMAGE to Triple(
                                         url,
@@ -635,7 +1095,16 @@ fun ChatScreen(
                                         }
                                     }
                                 },
-                                onLongPress = { selectedMessage = message }
+                                onLongPress = { bounds ->
+                                    selectedMessageBounds = bounds
+                                    selectedMessage = message
+                                },
+                                onDoubleTap = {
+                                    if (!message.isDeleted) {
+                                        val already = message.reactions.any { it.userId == currentUserId && it.emoji == "❤️" }
+                                        onMessageAction(message, if (already) "unreact" else "react", "❤️")
+                                    }
+                                }
                             )
                             }
                         }
@@ -667,6 +1136,7 @@ fun ChatScreen(
     }
 
     selectedMessage?.let { message ->
+        val copyText = message.content.ifBlank { message.fileName ?: "" }.trim()
         MessageActionDialog(
             previewText = message.content.ifBlank { message.fileName ?: "Tệp đính kèm" },
             currentUserId = currentUserId,
@@ -679,103 +1149,216 @@ fun ChatScreen(
                 onMessageAction(message, if (remove) "unreact" else "react", emoji)
             },
             onReply = { replyMessage = message },
+            onForward = { forwardMessageTarget = message },
+            onCopy = if (copyText.isNotBlank()) {
+                {
+                    clipboardManager.setText(AnnotatedString(copyText))
+                    Toast.makeText(context, "Đã sao chép", Toast.LENGTH_SHORT).show()
+                }
+            } else null,
+            anchorBounds = selectedMessageBounds,
+            bubbleColor = if (message.fromUserId == currentUserId) {
+                chatPreferences.accentColor?.let { Color(it) } ?: MaterialTheme.colorScheme.primary
+            } else MaterialTheme.colorScheme.surfaceVariant,
+            imagePreviewUrl = if (message.type == MessageType.IMAGE && !message.isDeleted) message.fileId?.let(resolveFileUrl) else null,
             onTogglePin = { onMessageAction(message, if (message.isPinned) "unpin" else "pin", null) },
             onEdit = { editText = message.content; editMessage = message },
             onRecall = { onMessageAction(message, "delete", null) },
-            onDismiss = { selectedMessage = null }
+            onDismiss = {
+                selectedMessage = null
+                selectedMessageBounds = null
+            }
         )
     }
     editMessage?.let { message ->
-        AlertDialog(
+        SoftGlassDialog(
             onDismissRequest = { editMessage = null },
             title = { Text("Sửa tin nhắn") },
-            text = { OutlinedTextField(value = editText, onValueChange = { editText = it }, label = { Text("Nội dung") }) },
+            text = { OutlinedTextField(shape = SoftGlassFieldShape, value = editText, onValueChange = { editText = it }, label = { Text("Nội dung") }) },
             confirmButton = { TextButton(onClick = { onMessageAction(message, "edit", editText); editMessage = null }) { Text("Lưu") } },
             dismissButton = { TextButton(onClick = { editMessage = null }) { Text("Hủy") } }
         )
     }
     if (showChatSettings) {
-        AlertDialog(
+        ModalBottomSheet(
             onDismissRequest = { showChatSettings = false },
-            title = { Text("Tùy chọn với ${friend.displayName}") },
-            text = {
-                Column(
-                    modifier = Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = editablePreferences.nickname,
-                        onValueChange = { editablePreferences = editablePreferences.copy(nickname = it) },
-                        label = { Text("Biệt danh của ${friend.displayName} (cả 2 thấy)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = editablePreferences.myNickname,
-                        onValueChange = { editablePreferences = editablePreferences.copy(myNickname = it) },
-                        label = { Text("Biệt danh của bạn trong chat này (cả 2 thấy)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text("Hình nền cuộc trò chuyện", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        listOf("", "#18222F", "#1B2E26", "#2B1D2E", "#F1F5F9", "#FDF2F8").forEach { hex ->
-                            val swatchColor = if (hex.isEmpty()) MaterialTheme.colorScheme.background else runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(MaterialTheme.colorScheme.background)
-                            val selected = editablePreferences.wallpaper.equals(hex, ignoreCase = true)
-                            Box(
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(swatchColor)
-                                    .border(
-                                        width = if (selected) 2.5.dp else 1.dp,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                        shape = CircleShape
-                                    )
-                                    .clickable { editablePreferences = editablePreferences.copy(wallpaper = hex) }
-                            )
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            tonalElevation = 8.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 580.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 26.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    "⚙️ Tùy chọn với ${friend.displayName}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                OutlinedTextField(
+                    shape = SoftGlassFieldShape,
+                    value = editablePreferences.nickname,
+                    onValueChange = { editablePreferences = editablePreferences.copy(nickname = it) },
+                    label = { Text("Biệt danh của ${friend.displayName}") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    shape = SoftGlassFieldShape,
+                    value = editablePreferences.myNickname,
+                    onValueChange = { editablePreferences = editablePreferences.copy(myNickname = it) },
+                    label = { Text("Biệt danh của bạn") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    androidx.compose.material3.Button(
+                        shape = SoftGlassFieldShape,
+                        onClick = {
+                            onChatPreferencesChange(editablePreferences)
+                            Toast.makeText(context, "Đã cập nhật biệt danh", Toast.LENGTH_SHORT).show()
                         }
-                    }
-                    OutlinedTextField(value = editablePreferences.wallpaper, onValueChange = { editablePreferences = editablePreferences.copy(wallpaper = it) }, label = { Text("Mã màu nền (ví dụ #18222F)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = accentHex, onValueChange = { raw ->
-                        accentHex = raw
-                        val parsed = runCatching { android.graphics.Color.parseColor(raw).toLong() }.getOrNull()
-                        editablePreferences = editablePreferences.copy(accentColor = parsed)
-                    }, label = { Text("Màu bong bóng (#RRGGBB)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    TextButton(onClick = {
-                        val intent = android.content.Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
-                            putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION)
-                            putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Âm báo Zager")
-                            putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, editablePreferences.notificationSound.takeIf { it != "default" }?.let(Uri::parse))
-                        }
-                        ringtonePickerLauncher.launch(intent)
-                    }) { Text(if (editablePreferences.notificationSound == "default") "Chọn âm báo" else "Đã chọn âm báo • Chạm để đổi") }
-                    SettingSwitchRow("Tắt thông báo", "Im lặng cuộc trò chuyện này", editablePreferences.muted) { editablePreferences = editablePreferences.copy(muted = it) }
-                    SettingSwitchRow("Ẩn nội dung khóa màn hình", "Chỉ hiện có tin nhắn mới", editablePreferences.hidePreview) { editablePreferences = editablePreferences.copy(hidePreview = it) }
-                    SettingSwitchRow("Ghim cuộc trò chuyện", "Đưa lên đầu danh sách", editablePreferences.pinned) { editablePreferences = editablePreferences.copy(pinned = it) }
-                    SettingSwitchRow("Đánh dấu chưa đọc", "Hiện nhắc chưa đọc trong danh sách chat", editablePreferences.unread) { editablePreferences = editablePreferences.copy(unread = it) }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { showChatSettings = false; searchQuery = " " }) { Text("Tìm tin nhắn") }
-                        TextButton(onClick = { showChatSettings = false; showGallery = true }) { Text("Ảnh & Tệp") }
-                    }
-                    TextButton(onClick = { showChatSettings = false; confirmClear = true }) {
-                        Text("Xóa tin nhắn (chỉ phía bạn)", color = MaterialTheme.colorScheme.error)
+                    ) { Text("✓ Xác nhận biệt danh") }
+                }
+
+                Text("Hình nền cuộc trò chuyện", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    listOf("", "#18222F", "#1B2E26", "#2B1D2E", "#F1F5F9", "#FDF2F8").forEach { hex ->
+                        val swatchColor = if (hex.isEmpty()) MaterialTheme.colorScheme.background else runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(MaterialTheme.colorScheme.background)
+                        val selected = editablePreferences.wallpaper.equals(hex, ignoreCase = true)
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(swatchColor)
+                                .border(
+                                    width = if (selected) 2.5.dp else 1.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                    shape = CircleShape
+                                )
+                                .clickable {
+                                    val next = editablePreferences.copy(wallpaper = hex)
+                                    editablePreferences = next
+                                    onChatPreferencesChange(next)
+                                }
+                        )
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { onChatPreferencesChange(editablePreferences); showChatSettings = false }) { Text("Lưu") }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = onBlockUser) { Text("Chặn") }
-                    TextButton(onClick = { showChatSettings = false }) { Text("Đóng") }
+                androidx.compose.material3.OutlinedButton(
+                    onClick = { wallpaperImagePicker.launch(arrayOf("image/*")) },
+                    shape = SoftGlassFieldShape,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("🖼️ Chọn ảnh nền từ máy (cắt & phóng to)")
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        shape = SoftGlassFieldShape,
+                        value = editablePreferences.wallpaper,
+                        onValueChange = { editablePreferences = editablePreferences.copy(wallpaper = it) },
+                        label = { Text("Mã màu nền") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        shape = SoftGlassFieldShape,
+                        value = accentHex,
+                        onValueChange = { raw ->
+                            accentHex = raw
+                            val parsed = runCatching { android.graphics.Color.parseColor(raw).toLong() }.getOrNull()
+                            editablePreferences = editablePreferences.copy(accentColor = parsed)
+                        },
+                        label = { Text("Màu bong bóng") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    androidx.compose.material3.Button(
+                        shape = SoftGlassFieldShape,
+                        onClick = {
+                            onChatPreferencesChange(editablePreferences)
+                            Toast.makeText(context, "Đã áp dụng màu nền & bong bóng", Toast.LENGTH_SHORT).show()
+                        }
+                    ) { Text("✓ Xác nhận nền & màu") }
+                }
+
+                TextButton(onClick = {
+                    val intent = android.content.Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+                        putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION)
+                        putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Âm báo Zager")
+                        putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, editablePreferences.notificationSound.takeIf { it != "default" }?.let(Uri::parse))
+                    }
+                    ringtonePickerLauncher.launch(intent)
+                }) { Text(if (editablePreferences.notificationSound == "default") "🔔 Chọn âm báo" else "🔔 Đã chọn âm báo • Chạm để đổi") }
+
+                SettingSwitchRow("Tắt thông báo", "Im lặng cuộc trò chuyện này", editablePreferences.muted) {
+                    val next = editablePreferences.copy(muted = it)
+                    editablePreferences = next
+                    onChatPreferencesChange(next)
+                }
+                SettingSwitchRow("Ẩn nội dung khóa màn hình", "Chỉ hiện có tin nhắn mới", editablePreferences.hidePreview) {
+                    val next = editablePreferences.copy(hidePreview = it)
+                    editablePreferences = next
+                    onChatPreferencesChange(next)
+                }
+                SettingSwitchRow("Ghim cuộc trò chuyện", "Đưa lên đầu danh sách", editablePreferences.pinned) {
+                    val next = editablePreferences.copy(pinned = it)
+                    editablePreferences = next
+                    onChatPreferencesChange(next)
+                }
+                SettingSwitchRow("Đánh dấu chưa đọc", "Hiện nhắc chưa đọc trong danh sách chat", editablePreferences.unread) {
+                    val next = editablePreferences.copy(unread = it)
+                    editablePreferences = next
+                    onChatPreferencesChange(next)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { showChatSettings = false; onOpenFriendProfile() }) { Text("🏠 Trang cá nhân") }
+                    TextButton(onClick = { showChatSettings = false; searchQuery = " " }) { Text("🔍 Tìm tin nhắn") }
+                    TextButton(onClick = { showChatSettings = false; showGallery = true }) { Text("🖼️ Ảnh & Tệp") }
+                }
+                var showConfirmUnfriend by remember { mutableStateOf(false) }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = { showChatSettings = false; confirmClear = true }) {
+                        Text("Xóa tin nhắn", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                    }
+                    TextButton(onClick = { showConfirmUnfriend = true }) {
+                        Text("Hủy kết bạn", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                    }
+                    TextButton(onClick = onBlockUser) {
+                        Text("Chặn", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                    }
+                }
+                if (showConfirmUnfriend) {
+                    SoftGlassConfirmDialog(
+                        title = "Hủy kết bạn với ${friend.displayName}?",
+                        message = "Hai bạn sẽ không còn trong danh sách bạn bè. Lịch sử tin nhắn vẫn được giữ nguyên.",
+                        confirmText = "Hủy kết bạn",
+                        destructive = true,
+                        onDismiss = { showConfirmUnfriend = false },
+                        onConfirm = {
+                            showConfirmUnfriend = false
+                            showChatSettings = false
+                            onUnfriend()
+                        }
+                    )
                 }
             }
-        )
+        }
     }
     if (confirmClear) {
-        AlertDialog(
+        SoftGlassDialog(
             onDismissRequest = { confirmClear = false },
             title = { Text("Xóa tin nhắn?") },
             text = { Text("Lịch sử đoạn chat với ${friend.displayName} sẽ chỉ bị xóa trên máy bạn.") },
@@ -828,32 +1411,37 @@ fun ChatScreen(
                     )
                     AttachOption(
                         icon = Icons.Rounded.Image,
-                        label = "Hình ảnh",
-                        onClick = { showAttachSheet = false; pickImageLauncher.launch(arrayOf("image/*")) }
-                    )
-                    AttachOption(
-                        icon = Icons.Rounded.Movie,
-                        label = "Video",
-                        onClick = { showAttachSheet = false; pickVideoLauncher.launch(arrayOf("video/*")) }
+                        label = "Ảnh & Video",
+                        onClick = { showAttachSheet = false; pickMediaLauncher.launch(arrayOf("image/*", "video/*")) }
                     )
                     AttachOption(
                         icon = Icons.Rounded.FolderOpen,
                         label = "Tệp Server",
                         onClick = { showAttachSheet = false; pickServerFileLauncher.launch(arrayOf("*/*")) }
                     )
+                    AttachOption(
+                        icon = Icons.Rounded.EmojiEmotions,
+                        label = "Sticker",
+                        onClick = { showAttachSheet = false; showStickerDialog = true }
+                    )
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     AttachOption(
                         icon = Icons.Rounded.Mic,
-                        label = if (recording) "Dừng & gửi" else "Tin thoại",
+                        label = if (recording) "Dừng & nghe thử" else "Tin thoại",
                         onClick = {
                             if (recording) {
-                                stopAndSendVoiceNote()
+                                stopRecordingForPreview()
                                 showAttachSheet = false
                             } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                                 startAudioRecording()
                             } else audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         }
+                    )
+                    AttachOption(
+                        icon = Icons.Rounded.Settings,
+                        label = "Hẹn giờ",
+                        onClick = { showAttachSheet = false; showScheduleDialog = true }
                     )
                 }
                 if (recording) Text("Đang ghi âm… Nhấn ‘Dừng & gửi’ để gửi tin thoại.", color = MaterialTheme.colorScheme.error)
@@ -932,7 +1520,7 @@ fun ChatScreen(
         )
     }
     if (showProfileSheet) {
-        AlertDialog(
+        SoftGlassDialog(
             onDismissRequest = { showProfileSheet = false },
             title = { Text("Hồ sơ cá nhân") },
             text = {
@@ -997,28 +1585,102 @@ fun ChatScreen(
             )
         }
     }
-    pendingImageToSend?.let { imageUri ->
-        AlertDialog(
-            onDismissRequest = { pendingImageToSend = null },
-            title = { Text("Chất lượng ảnh") },
-            text = { Text("Gửi ảnh gốc giữ nguyên chất lượng hoặc nén ảnh để giảm dung lượng tải lên.") },
-            confirmButton = {
-                Row {
-                    TextButton(onClick = { onSendMedia(MessageType.IMAGE, imageUri); pendingImageToSend = null }) { Text("Ảnh gốc") }
-                    TextButton(onClick = {
-                        pendingImageToSend = null
-                        scope.launch {
-                            val compressed = withContext(Dispatchers.IO) {
-                                runCatching { FileUtils.compressImageForSending(context, imageUri) }
-                            }
-                            compressed
-                                .onSuccess { onSendMedia(MessageType.IMAGE, it) }
-                                .onFailure { Toast.makeText(context, it.message ?: "Không nén được ảnh", Toast.LENGTH_SHORT).show() }
-                        }
-                    }) { Text("Nén ảnh") }
-                }
+    forwardMessageTarget?.let { target ->
+        ForwardMessageDialog(
+            friends = allFriends,
+            groups = allGroups,
+            onConfirm = { targets -> onForwardMessage(target, targets) },
+            onDismiss = { forwardMessageTarget = null }
+        )
+    }
+    if (showStickerDialog) {
+        StickerPickerDialog(
+            stickers = stickers,
+            resolveFileUrl = resolveFileUrl,
+            onPickBuiltin = { txt -> onSendText(txt, replyMessage?.id); replyMessage = null },
+            onPickCustom = { stk -> onSendSticker(stk) },
+            onAddSticker = onAddSticker,
+            onDeleteSticker = onDeleteSticker,
+            onDismiss = { showStickerDialog = false }
+        )
+    }
+    if (showListenPicker) {
+        val roomMatches = listenTogetherState != null && listenTogetherState.groupId == null && listenTogetherState.friendId == friend.id
+        MultiSourceMusicPickerDialog(
+            title = "🎧 Nghe nhạc chung (Full bài)",
+            onSearchYoutube = onSearchYoutube,
+            onSearchQuick30s = onSearchMusic,
+            onUploadAudioFile = onUploadListenAudio,
+            hasActiveRoom = roomMatches,
+            onPlayNow = { track ->
+                showListenPicker = false
+                val canPlay = !roomMatches || !listenTogetherState!!.hostOnly || listenTogetherState.hostUserId == currentUserId
+                onListenTogetherAction(if (canPlay) "play" else "queue_add", track, 0L, null)
             },
-            dismissButton = { TextButton(onClick = { pendingImageToSend = null }) { Text("Hủy") } }
+            onAddToQueue = { track ->
+                showListenPicker = false
+                onListenTogetherAction("queue_add", track, 0L, null)
+            },
+            onDismiss = { showListenPicker = false },
+            onLoadPlaylists = onLoadPlaylists,
+            onLoadPlaylistIntoRoom = { tracks, replace ->
+                showListenPicker = false
+                onLoadPlaylistIntoRoom(tracks, replace)
+            },
+            onDeletePlaylist = onDeletePlaylist,
+            onUpdatePlaylistTracks = onUpdatePlaylistTracks
+        )
+    }
+    if (showListenQueue && listenTogetherState != null && listenTogetherState.groupId == null && listenTogetherState.friendId == friend.id) {
+        val canCtl = !listenTogetherState.hostOnly || listenTogetherState.hostUserId == currentUserId
+        ListenQueueDialog(
+            queue = listenTogetherState.queue,
+            canControl = canCtl,
+            onAddSong = { showListenPicker = true },
+            onRemove = { tid -> onListenTogetherAction("queue_remove", null, 0L, tid) },
+            onDismiss = { showListenQueue = false },
+            currentUserId = currentUserId,
+            onVote = { tid -> onListenTogetherAction("vote_track", null, 0L, tid) },
+            onMove = { tid, dir -> onListenTogetherAction("move_track", null, 0L, "$tid|$dir") },
+            onSaveTrack = { t -> savePlaylistTrack = t }
+        )
+    }
+    if (showLyrics && listenTogetherState != null && listenTogetherState.groupId == null && listenTogetherState.friendId == friend.id) {
+        val canSeek = !listenTogetherState.hostOnly || listenTogetherState.hostUserId == currentUserId
+        KaraokeLyricsDialog(
+            track = listenTogetherState.currentTrack,
+            positionMs = listenPositionMs,
+            canSeek = canSeek,
+            onFetchLyrics = onFetchLyrics,
+            onSeek = { targetMs -> onListenTogetherAction("seek", null, targetMs, null) },
+            onDismiss = { showLyrics = false }
+        )
+    }
+    if (savePlaylistTrack != null) {
+        SaveToPlaylistDialog(
+            track = savePlaylistTrack!!,
+            onLoadPlaylists = onLoadPlaylists,
+            onCreatePlaylist = onCreatePlaylist,
+            onAddToPlaylist = onAddToPlaylist,
+            onDone = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
+            onDismiss = { savePlaylistTrack = null }
+        )
+    }
+    if (showSleepTimer) {
+        SleepTimerDialog(
+            currentLabel = sleepTimerLabel,
+            onSelectMinutes = onSetSleepTimerMinutes,
+            onAfterTrack = onSetSleepAfterTrack,
+            onDismiss = { showSleepTimer = false }
+        )
+    }
+
+    if (showScheduleDialog) {
+        ScheduleMessageDialog(
+            pending = scheduledMessages.filter { it.targetKind == "dm" && it.targetId == friend.id },
+            onCreate = { content, mins -> onScheduleMessage(content, mins) },
+            onCancelItem = onCancelScheduled,
+            onDismiss = { showScheduleDialog = false }
         )
     }
 }
@@ -1070,22 +1732,43 @@ private fun MessageBubble(
     fontSize: androidx.compose.ui.unit.TextUnit = 15.sp,
     replyText: String?,
     fileUrl: String?,
+    resolveFileUrl: (String) -> String = { "" },
     onOpenImage: (String) -> Unit,
     onOpenVideo: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onJumpToReply: () -> Unit,
-    onLongPress: () -> Unit
+    onLongPress: (Rect?) -> Unit,
+    onDoubleTap: () -> Unit = {}
 ) {
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     val bubbleColor = if (isMe) myBubbleColor else MaterialTheme.colorScheme.surfaceVariant
     val textColor = if (isMe) Color.White else MaterialTheme.colorScheme.onSurface
+    var bubbleBounds by remember { mutableStateOf<Rect?>(null) }
+    var showHeartBurst by remember { mutableStateOf(false) }
+    val heartScale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (showHeartBurst) 1.35f else 0f,
+        animationSpec = androidx.compose.animation.core.spring(
+            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
+            stiffness = androidx.compose.animation.core.Spring.StiffnessLow
+        ),
+        label = "heart_burst"
+    )
+    LaunchedEffect(showHeartBurst) {
+        if (showHeartBurst) {
+            kotlinx.coroutines.delay(520)
+            showHeartBurst = false
+        }
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (isMe) Arrangement.End else Arrangement.Start
     ) {
+        Box(contentAlignment = Alignment.Center) {
         Column(
             modifier = Modifier
                 .widthIn(max = 285.dp)
+                .onGloballyPositioned { bubbleBounds = it.boundsInWindow() }
                 .clip(
                     RoundedCornerShape(
                         topStart = 18.dp,
@@ -1095,7 +1778,18 @@ private fun MessageBubble(
                     )
                 )
                 .background(bubbleColor)
-                .combinedClickable(onClick = {}, onLongClick = onLongPress)
+                .combinedClickable(
+                    onClick = {},
+                    onDoubleClick = {
+                        haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                        showHeartBurst = true
+                        onDoubleTap()
+                    },
+                    onLongClick = {
+                        haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                        onLongPress(bubbleBounds)
+                    }
+                )
                 .padding(10.dp)
         ) {
             if (replyText != null) {
@@ -1121,12 +1815,50 @@ private fun MessageBubble(
                             fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
                         )
                     } else {
-                        RichChatText(
-                            text = message.content,
-                            textColor = textColor,
-                            fontSize = fontSize,
-                            onOpenUrl = onOpenUrl
-                        )
+                        val isNoteReply = message.type == MessageType.TEXT && message.content.startsWith("💭 Trả lời ghi chú:")
+                        if (isNoteReply && message.content.contains("\n")) {
+                            val parts = message.content.split("\n", limit = 2)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = textColor.copy(alpha = 0.14f),
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
+                            ) {
+                                Text(
+                                    text = parts[0],
+                                    color = textColor.copy(alpha = 0.85f),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                )
+                            }
+                            RichChatText(
+                                text = parts[1],
+                                textColor = textColor,
+                                fontSize = fontSize,
+                                onOpenUrl = onOpenUrl
+                            )
+                        } else {
+                            RichChatText(
+                                text = message.content,
+                                textColor = textColor,
+                                fontSize = fontSize,
+                                onOpenUrl = onOpenUrl
+                            )
+                        }
+                        if (message.type == MessageType.TEXT) {
+                            val firstUrl = remember(message.content) {
+                                Regex("""https?://[^\s<>"]+""", RegexOption.IGNORE_CASE).find(message.content)?.value
+                            }
+                            if (firstUrl != null) {
+                                LinkPreviewCard(
+                                    targetUrl = firstUrl,
+                                    resolveFileUrl = resolveFileUrl,
+                                    textColor = textColor,
+                                    onOpenUrl = onOpenUrl
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -1140,7 +1872,7 @@ private fun MessageBubble(
                                 .fillMaxWidth()
                                 .height(190.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .combinedClickable(onClick = { onOpenImage(fileUrl) }, onLongClick = onLongPress)
+                                .combinedClickable(onClick = { onOpenImage(fileUrl) }, onLongClick = { onLongPress(bubbleBounds) })
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                     }
@@ -1157,43 +1889,76 @@ private fun MessageBubble(
                     if (message.isDeleted) {
                         Text("Tin nhắn đã thu hồi", color = textColor, style = MaterialTheme.typography.bodyMedium)
                     } else {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color.Black.copy(alpha = 0.25f))
+                                .background(Color.Black.copy(alpha = 0.28f))
                                 .combinedClickable(
                                     enabled = fileUrl != null,
                                     onClick = { fileUrl?.let(onOpenVideo) },
-                                    onLongClick = onLongPress
+                                    onLongClick = { onLongPress(bubbleBounds) }
                                 )
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.2f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(imageVector = Icons.Rounded.PlayArrow, contentDescription = "Phát", tint = textColor)
+                            if (fileUrl != null) {
+                                val thumbUrl = message.thumbFileId?.let(resolveFileUrl)
+                                if (!thumbUrl.isNullOrBlank()) {
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth().height(148.dp).background(Color.Black),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        AsyncImage(
+                                            model = thumbUrl,
+                                            contentDescription = message.fileName ?: "Video",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        Box(
+                                            modifier = Modifier.size(44.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(26.dp))
+                                        }
+                                    }
+                                } else {
+                                    VideoThumbnailPreview(
+                                        videoUrl = fileUrl,
+                                        showCenterPlay = true,
+                                        showDurationBadge = true,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(148.dp)
+                                    )
+                                }
                             }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = message.fileName ?: "Video",
-                                    color = textColor,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.bodySmall
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = "Phát",
+                                    tint = textColor,
+                                    modifier = Modifier.size(18.dp)
                                 )
-                                Text(
-                                    text = "Video • ${FileUtils.formatFileSize(message.fileSizeBytes)} • Nhấn để phát",
-                                    color = textColor.copy(alpha = 0.8f),
-                                    style = MaterialTheme.typography.labelSmall
-                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = message.fileName ?: "Video",
+                                        color = textColor,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    Text(
+                                        text = "Video • ${FileUtils.formatFileSize(message.fileSizeBytes)} • Nhấn để phát",
+                                        color = textColor.copy(alpha = 0.8f),
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
                             }
                         }
                     }
@@ -1208,7 +1973,7 @@ private fun MessageBubble(
                             .combinedClickable(
                                 enabled = fileUrl != null && !message.isDeleted,
                                 onClick = { fileUrl?.let(onOpenUrl) },
-                                onLongClick = onLongPress
+                                onLongClick = { onLongPress(bubbleBounds) }
                             )
                             .padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -1242,21 +2007,25 @@ private fun MessageBubble(
                 }
 
                 MessageType.AUDIO -> {
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.16f))
-                            .combinedClickable(
-                                enabled = fileUrl != null && !message.isDeleted,
-                                onClick = { fileUrl?.let(onOpenUrl) },
-                                onLongClick = onLongPress
-                            ).padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Rounded.Mic, contentDescription = "Tin thoại", tint = textColor)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            if (message.isDeleted) "Tin nhắn đã thu hồi" else "Phát tin thoại • ${FileUtils.formatFileSize(message.fileSizeBytes)}",
-                            color = textColor,
-                            style = MaterialTheme.typography.bodySmall
+                    if (message.isDeleted || fileUrl == null) {
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.16f)).padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Mic, contentDescription = "Tin thoại", tint = textColor)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (message.isDeleted) "Tin nhắn đã thu hồi" else "Tin thoại không khả dụng",
+                                color = textColor,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    } else {
+                        InlineVoicePlayer(
+                            audioUrl = fileUrl,
+                            sizeBytes = message.fileSizeBytes,
+                            tint = textColor,
+                            onLongPress = { onLongPress(bubbleBounds) }
                         )
                     }
                 }
@@ -1298,5 +2067,294 @@ private fun MessageBubble(
                 modifier = Modifier.align(Alignment.End)
             )
         }
+        if (heartScale > 0.05f) {
+            Text(
+                text = "❤️",
+                fontSize = 36.sp,
+                modifier = Modifier.graphicsLayer {
+                    scaleX = heartScale
+                    scaleY = heartScale
+                    alpha = (heartScale / 1.35f).coerceIn(0f, 1f)
+                }
+            )
+        }
+        }
     }
 }
+
+private data class ChatLinkPreview(
+    val url: String,
+    val domain: String,
+    val title: String,
+    val description: String,
+    val imageUrl: String
+)
+
+private val chatLinkPreviewCache = java.util.concurrent.ConcurrentHashMap<String, ChatLinkPreview>()
+private val chatLinkPreviewMisses = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+@Composable
+private fun LinkPreviewCard(
+    targetUrl: String,
+    resolveFileUrl: (String) -> String,
+    textColor: Color,
+    onOpenUrl: (String) -> Unit
+) {
+    var preview by remember(targetUrl) { mutableStateOf(chatLinkPreviewCache[targetUrl]) }
+
+    LaunchedEffect(targetUrl) {
+        if (preview != null || chatLinkPreviewMisses.contains(targetUrl)) return@LaunchedEffect
+        val probe = resolveFileUrl("probe")
+        if (!probe.contains("/api/files/")) return@LaunchedEffect
+        val baseUrl = probe.substringBefore("/api/files/")
+        val token = probe.substringAfter("token=", "").substringBefore("&")
+        val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val enc = java.net.URLEncoder.encode(targetUrl, "UTF-8")
+                val conn = (java.net.URL("$baseUrl/api/link-preview?url=$enc").openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 4_000
+                    readTimeout = 4_000
+                    if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
+                }
+                try {
+                    if (conn.responseCode !in 200..299) return@runCatching null
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val obj = org.json.JSONObject(body).optJSONObject("preview") ?: return@runCatching null
+                    ChatLinkPreview(
+                        url = obj.optString("url", targetUrl),
+                        domain = obj.optString("domain", ""),
+                        title = obj.optString("title", ""),
+                        description = obj.optString("description", ""),
+                        imageUrl = obj.optString("image", "")
+                    )
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+        }
+        if (loaded != null) {
+            chatLinkPreviewCache[targetUrl] = loaded
+            preview = loaded
+        } else {
+            chatLinkPreviewMisses.add(targetUrl)
+        }
+    }
+
+    val p = preview ?: return
+    Spacer(modifier = Modifier.height(6.dp))
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.Black.copy(alpha = 0.22f))
+            .clickable { onOpenUrl(p.url) }
+    ) {
+        if (p.imageUrl.isNotBlank()) {
+            AsyncImage(
+                model = p.imageUrl,
+                contentDescription = p.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(118.dp)
+            )
+        }
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+            if (p.domain.isNotBlank()) {
+                Text(
+                    text = "🔗 ${p.domain}",
+                    color = textColor.copy(alpha = 0.75f),
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (p.title.isNotBlank()) {
+                Text(
+                    text = p.title,
+                    color = textColor,
+                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (p.description.isNotBlank()) {
+                Text(
+                    text = p.description,
+                    color = textColor.copy(alpha = 0.8f),
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun InlineVoicePlayer(
+    audioUrl: String,
+    sizeBytes: Long,
+    tint: Color,
+    onLongPress: () -> Unit
+) {
+    var player by remember(audioUrl) { mutableStateOf<android.media.MediaPlayer?>(null) }
+    var isPlaying by remember(audioUrl) { mutableStateOf(false) }
+    var isPreparing by remember(audioUrl) { mutableStateOf(false) }
+    var durationMs by remember(audioUrl) { mutableIntStateOf(0) }
+    var positionMs by remember(audioUrl) { mutableIntStateOf(0) }
+    var speed by remember(audioUrl) { mutableStateOf(1f) }
+    var dragging by remember(audioUrl) { mutableStateOf(false) }
+
+    LaunchedEffect(player, isPlaying, dragging) {
+        while (isPlaying && player != null && !dragging) {
+            runCatching {
+                positionMs = player?.currentPosition ?: 0
+                if ((player?.duration ?: 0) > 0) durationMs = player?.duration ?: durationMs
+            }
+            kotlinx.coroutines.delay(180)
+        }
+    }
+
+    DisposableEffect(audioUrl) {
+        onDispose {
+            runCatching { player?.release() }
+            player = null
+        }
+    }
+
+    val togglePlay: () -> Unit = {
+        val cur = player
+        if (cur != null) {
+            runCatching {
+                if (cur.isPlaying) {
+                    cur.pause()
+                    isPlaying = false
+                } else {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        cur.playbackParams = cur.playbackParams.setSpeed(speed)
+                    }
+                    cur.start()
+                    isPlaying = true
+                }
+            }
+        } else if (!isPreparing) {
+            isPreparing = true
+            runCatching {
+                val mp = android.media.MediaPlayer().apply {
+                    setDataSource(audioUrl)
+                    setOnPreparedListener { ready ->
+                        isPreparing = false
+                        durationMs = ready.duration.coerceAtLeast(0)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && speed != 1f) {
+                            runCatching { ready.playbackParams = ready.playbackParams.setSpeed(speed) }
+                        }
+                        ready.start()
+                        isPlaying = true
+                    }
+                    setOnCompletionListener {
+                        isPlaying = false
+                        positionMs = 0
+                    }
+                    setOnErrorListener { _, _, _ ->
+                        isPreparing = false
+                        isPlaying = false
+                        true
+                    }
+                    prepareAsync()
+                }
+                player = mp
+            }.onFailure { isPreparing = false }
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.Black.copy(alpha = 0.18f))
+            .combinedClickable(onClick = togglePlay, onLongClick = onLongPress)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(onClick = togglePlay, modifier = Modifier.size(34.dp)) {
+            if (isPreparing) {
+                androidx.compose.material3.CircularProgressIndicator(strokeWidth = 2.dp, color = tint, modifier = Modifier.size(18.dp))
+            } else {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (isPlaying) "Tạm dừng" else "Phát",
+                    tint = tint,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            val progressFrac = if (durationMs > 0) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+            val bars = remember(audioUrl) {
+                val seed = audioUrl.hashCode()
+                List(22) { i ->
+                    val h = kotlin.math.abs(((seed * 31 + i * 17) xor (i * 13)) % 100)
+                    (0.22f + (h / 100f) * 0.78f)
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(26.dp)
+                    .pointerInput(durationMs) {
+                        detectTapGestures { offset ->
+                            if (durationMs > 0 && size.width > 0) {
+                                val target = ((offset.x / size.width.toFloat()).coerceIn(0f, 1f) * durationMs).toInt()
+                                positionMs = target
+                                runCatching { player?.seekTo(target) }
+                            } else {
+                                togglePlay()
+                            }
+                        }
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                bars.forEachIndexed { idx, amp ->
+                    val filled = (idx.toFloat() / bars.size.toFloat()) <= progressFrac
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height((5 + amp * 19f).dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(if (filled) tint else tint.copy(alpha = 0.30f))
+                    )
+                }
+            }
+            val fmtMs: (Int) -> String = { ms ->
+                val sec = (ms / 1000).coerceAtLeast(0)
+                "%d:%02d".format(sec / 60, sec % 60)
+            }
+            Text(
+                text = if (durationMs > 0) "${fmtMs(positionMs)} / ${fmtMs(durationMs)}" else "Tin thoại • ${FileUtils.formatFileSize(sizeBytes)}",
+                color = tint.copy(alpha = 0.8f),
+                fontSize = 10.sp
+            )
+        }
+        TextButton(
+            onClick = {
+                val next = when (speed) {
+                    1f -> 1.5f
+                    1.5f -> 2f
+                    else -> 1f
+                }
+                speed = next
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    runCatching { player?.let { mp -> mp.playbackParams = mp.playbackParams.setSpeed(next) } }
+                }
+            },
+            modifier = Modifier.padding(start = 2.dp)
+        ) {
+            Text(if (speed == 1.5f) "1.5x" else "${speed.toInt()}x", color = tint, fontSize = 11.sp)
+        }
+    }
+}
+

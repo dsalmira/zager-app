@@ -13,8 +13,8 @@ android {
         applicationId = "com.zager.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "5.3.2"
+        versionCode = 47
+        versionName = "12.0.2"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -70,6 +70,7 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("com.google.zxing:core:3.5.3")
     implementation("androidx.work:work-runtime-ktx:2.9.1")
+    implementation("androidx.biometric:biometric:1.1.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

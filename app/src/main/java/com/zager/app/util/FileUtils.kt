@@ -25,19 +25,6 @@ data class FileMeta(
 )
 
 object FileUtils {
-    fun compressImageForSending(context: Context, source: Uri): Uri {
-        val bitmap = context.contentResolver.openInputStream(source)?.use { BitmapFactory.decodeStream(it) }
-            ?: error("Không đọc được ảnh")
-        val maxDimension = 1920f
-        val scale = minOf(1f, maxDimension / maxOf(bitmap.width, bitmap.height))
-        val output = if (scale < 1f) Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1), (bitmap.height * scale).toInt().coerceAtLeast(1), true) else bitmap
-        val file = File(context.cacheDir, "zager_compressed_${System.currentTimeMillis()}.jpg")
-        file.outputStream().use { stream -> output.compress(Bitmap.CompressFormat.JPEG, 80, stream) }
-        if (output !== bitmap) output.recycle()
-        bitmap.recycle()
-        return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-    }
-
     fun inspectUri(context: Context, uri: Uri): FileMeta {
         var name = "tep_dinh_kem"
         var size = 0L
@@ -49,7 +36,22 @@ object FileUtils {
                 if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
             }
         }
-        val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+        val rawMime = context.contentResolver.getType(uri)
+        val mime = if (rawMime.isNullOrBlank() || rawMime == "application/octet-stream") {
+            when (name.substringAfterLast('.', "").ifBlank { uri.path?.substringAfterLast('.', "").orEmpty() }.lowercase()) {
+                "mp4", "m4v", "mov" -> "video/mp4"
+                "webm", "mkv" -> "video/webm"
+                "m4a", "aac" -> "audio/mp4"
+                "mp3" -> "audio/mpeg"
+                "ogg", "opus" -> "audio/ogg"
+                "wav" -> "audio/wav"
+                "jpg", "jpeg" -> "image/jpeg"
+                "png" -> "image/png"
+                "webp" -> "image/webp"
+                "gif" -> "image/gif"
+                else -> rawMime ?: "application/octet-stream"
+            }
+        } else rawMime
         return FileMeta(uri.toString(), name, size, mime)
     }
 
@@ -108,6 +110,192 @@ object FileUtils {
             }
             Unit
         }
+    }
+
+    fun canRequestPackageInstalls(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.packageManager.canRequestPackageInstalls()
+        } else true
+    }
+
+    fun openUnknownAppSourcesSettings(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val intent = Intent(
+                android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}")
+            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            runCatching { context.startActivity(intent) }
+        }
+    }
+
+    suspend fun downloadApkToCacheWithProgress(
+        context: Context,
+        url: String,
+        onProgress: (Float) -> Unit
+    ): Result<File> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching {
+            var currentUrl = url
+            var connection: java.net.HttpURLConnection? = null
+            for (hop in 0..5) {
+                val c = (java.net.URL(currentUrl).openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 15_000
+                    readTimeout = 60_000
+                    instanceFollowRedirects = true
+                }
+                val code = c.responseCode
+                if (code in 300..399) {
+                    val loc = c.getHeaderField("Location")
+                    c.disconnect()
+                    if (loc.isNullOrBlank()) error("HTTP $code")
+                    currentUrl = java.net.URL(java.net.URL(currentUrl), loc).toString()
+                    continue
+                }
+                connection = c
+                break
+            }
+            val conn = connection ?: error("Quá nhiều chuyển hướng")
+            try {
+                if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
+                val contentType = (conn.contentType ?: "").lowercase(Locale.US)
+                if (contentType.contains("text/html")) error("NOT_APK")
+                val total = conn.contentLengthLong
+                val target = File(context.cacheDir, "zager_update.apk")
+                if (target.exists()) target.delete()
+                conn.inputStream.use { input ->
+                    target.outputStream().use { output ->
+                        val buf = ByteArray(32 * 1024)
+                        var copied = 0L
+                        var lastReport = 0L
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read < 0) break
+                            output.write(buf, 0, read)
+                            copied += read
+                            val now = System.currentTimeMillis()
+                            if (total > 0 && now - lastReport >= 100L) {
+                                lastReport = now
+                                val p = (copied.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                    onProgress(p)
+                                }
+                            }
+                        }
+                    }
+                }
+                // Verify ZIP/APK magic header (PK)
+                val magic = ByteArray(2)
+                val magicRead = target.inputStream().use { it.read(magic) }
+                if (magicRead < 2 || magic[0] != 0x50.toByte() || magic[1] != 0x4B.toByte()) {
+                    target.delete()
+                    error("NOT_APK")
+                }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    onProgress(1f)
+                }
+                target
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    private val videoThumbSemaphore = kotlinx.coroutines.sync.Semaphore(1)
+
+    suspend fun getOrCreateVideoThumbnail(
+        context: Context,
+        videoUrl: String
+    ): Pair<File, Long>? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val key = videoUrl.substringBefore("?").hashCode().toUInt().toString()
+        val jpgFile = File(context.cacheDir, "vthumb_$key.jpg")
+        val durFile = File(context.cacheDir, "vthumb_$key.dur")
+        if (jpgFile.exists() && jpgFile.length() > 0L) {
+            val cachedDur = if (durFile.exists()) durFile.readText().trim().toLongOrNull() ?: 0L else 0L
+            return@withContext jpgFile to cachedDur
+        }
+        videoThumbSemaphore.acquire()
+        try {
+            if (jpgFile.exists() && jpgFile.length() > 0L) {
+                val cachedDur = if (durFile.exists()) durFile.readText().trim().toLongOrNull() ?: 0L else 0L
+                return@withContext jpgFile to cachedDur
+            }
+            runCatching {
+                val retriever = android.media.MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(videoUrl, emptyMap())
+                    val durMs = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                    val rawFrame = retriever.getFrameAtTime(0L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: retriever.frameAtTime
+                        ?: return@runCatching null
+                    val maxW = 360f
+                    val scale = minOf(1f, maxW / rawFrame.width.coerceAtLeast(1))
+                    val scaled = if (scale < 1f) {
+                        Bitmap.createScaledBitmap(
+                            rawFrame,
+                            (rawFrame.width * scale).toInt().coerceAtLeast(1),
+                            (rawFrame.height * scale).toInt().coerceAtLeast(1),
+                            true
+                        )
+                    } else rawFrame
+                    jpgFile.outputStream().use { out ->
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 74, out)
+                    }
+                    durFile.writeText(durMs.toString())
+                    if (scaled !== rawFrame) scaled.recycle()
+                    rawFrame.recycle()
+                    jpgFile to durMs
+                } finally {
+                    runCatching { retriever.release() }
+                }
+            }.getOrNull()
+        } finally {
+            videoThumbSemaphore.release()
+        }
+    }
+
+    suspend fun createLocalVideoThumbnailFile(
+        context: Context,
+        videoUri: Uri
+    ): File? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching {
+            val retriever = android.media.MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, videoUri)
+                val rawFrame = retriever.getFrameAtTime(100_000L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.frameAtTime
+                    ?: return@runCatching null
+                val maxW = 400f
+                val scale = minOf(1f, maxW / rawFrame.width.coerceAtLeast(1))
+                val scaled = if (scale < 1f) {
+                    Bitmap.createScaledBitmap(
+                        rawFrame,
+                        (rawFrame.width * scale).toInt().coerceAtLeast(1),
+                        (rawFrame.height * scale).toInt().coerceAtLeast(1),
+                        true
+                    )
+                } else rawFrame
+                val outFile = File(context.cacheDir, "vthumb_${System.currentTimeMillis()}.jpg")
+                outFile.outputStream().use { out ->
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 76, out)
+                }
+                if (scaled !== rawFrame) scaled.recycle()
+                rawFrame.recycle()
+                outFile
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }.getOrNull()
+    }
+
+    fun installApk(context: Context, apkFile: File): Boolean {
+        return runCatching {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
     }
 
     suspend fun downloadUrlToCacheFile(

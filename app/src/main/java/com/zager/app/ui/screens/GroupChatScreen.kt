@@ -27,17 +27,24 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -101,7 +108,40 @@ fun GroupChatScreen(
     onClearMessages: () -> Unit,
     onLeaveGroup: () -> Unit,
     onGalleryOpen: (String) -> Unit,
-    chatFontSize: String = "medium"
+    chatFontSize: String = "medium",
+    allGroups: List<GroupInfo> = emptyList(),
+    stickers: List<com.zager.app.data.PersonalSticker> = emptyList(),
+    scheduledMessages: List<com.zager.app.data.ScheduledMessageItem> = emptyList(),
+    polls: List<com.zager.app.data.GroupPoll> = emptyList(),
+    readReceipts: List<com.zager.app.data.GroupReadReceipt> = emptyList(),
+    onForwardMessage: (GroupChatMessage, List<Pair<String, String>>) -> Unit = { _, _ -> },
+    onSendSticker: (com.zager.app.data.PersonalSticker) -> Unit = {},
+    onAddSticker: (Uri) -> Unit = {},
+    onDeleteSticker: (com.zager.app.data.PersonalSticker) -> Unit = {},
+    onScheduleMessage: (String, Int) -> Unit = { _, _ -> },
+    onCancelScheduled: (String) -> Unit = {},
+    onCreatePoll: (String, List<String>, Boolean) -> Unit = { _, _, _ -> },
+    onVotePoll: (String, Int) -> Unit = { _, _ -> },
+    onRefreshPolls: () -> Unit = {},
+    listenTogetherState: com.zager.app.data.ListenTogetherState? = null,
+    listenPositionMs: Long = 0L,
+    listenDurationMs: Long = 0L,
+    listenVolume: Float = 0.85f,
+    onSearchYoutube: suspend (String) -> Result<List<com.zager.app.data.MusicTrack>> = { Result.success(emptyList()) },
+    onSearchMusic: suspend (String) -> Result<List<com.zager.app.data.MusicTrack>> = { Result.success(emptyList()) },
+    onUploadListenAudio: suspend (Uri, String) -> Result<com.zager.app.data.MusicTrack> = { _, _ -> Result.failure(Exception("Chưa hỗ trợ")) },
+    onListenVolumeChange: (Float) -> Unit = {},
+    onListenTogetherAction: (action: String, track: com.zager.app.data.MusicTrack?, positionMs: Long, extra: String?) -> Unit = { _, _, _, _ -> },
+    sleepTimerLabel: String = "",
+    onFetchLyrics: suspend (com.zager.app.data.MusicTrack) -> Result<com.zager.app.data.LyricsResult> = { Result.failure(Exception("Chưa hỗ trợ")) },
+    onLoadPlaylists: suspend () -> Result<List<com.zager.app.data.ListenPlaylist>> = { Result.success(emptyList()) },
+    onCreatePlaylist: suspend (String, List<com.zager.app.data.MusicTrack>) -> Result<com.zager.app.data.ListenPlaylist> = { _, _ -> Result.failure(Exception("Chưa hỗ trợ")) },
+    onAddToPlaylist: suspend (String, com.zager.app.data.MusicTrack) -> Result<com.zager.app.data.ListenPlaylist> = { _, _ -> Result.failure(Exception("Chưa hỗ trợ")) },
+    onDeletePlaylist: suspend (String) -> Result<Unit> = { Result.success(Unit) },
+    onUpdatePlaylistTracks: suspend (String, String, List<com.zager.app.data.MusicTrack>) -> Result<com.zager.app.data.ListenPlaylist> = { _, _, _ -> Result.failure(Exception("Chưa hỗ trợ")) },
+    onLoadPlaylistIntoRoom: (List<com.zager.app.data.MusicTrack>, Boolean) -> Unit = { _, _ -> },
+    onSetSleepTimerMinutes: (Int?) -> Unit = {},
+    onSetSleepAfterTrack: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -131,12 +171,19 @@ fun GroupChatScreen(
     var text by remember(group.id) { mutableStateOf("") }
     var replyingTo by remember(group.id) { mutableStateOf<GroupChatMessage?>(null) }
     var actionMessage by remember { mutableStateOf<GroupChatMessage?>(null) }
+    var actionMessageBounds by remember { mutableStateOf<Rect?>(null) }
+    val clipboardManager = LocalClipboardManager.current
     var editingMessage by remember { mutableStateOf<GroupChatMessage?>(null) }
     var editDraft by remember { mutableStateOf("") }
 
     var showAttachMenu by remember { mutableStateOf(false) }
     var showEmojiBar by remember { mutableStateOf(false) }
-    var pendingImageUri by remember { mutableStateOf<Uri?>(null) }
+    var showListenPicker by remember { mutableStateOf(false) }
+    var showListenQueue by remember { mutableStateOf(false) }
+    var showLyrics by remember { mutableStateOf(false) }
+    var showSleepTimer by remember { mutableStateOf(false) }
+    var savePlaylistTrack by remember { mutableStateOf<com.zager.app.data.MusicTrack?>(null) }
+
     var showSearch by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var searchMatchIdx by remember { mutableIntStateOf(0) }
@@ -151,22 +198,93 @@ fun GroupChatScreen(
     var viewerVideo by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     // Audio recording & playback
-    var recordingFile by remember { mutableStateOf<File?>(null) }
-    var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
-    var isRecording by remember { mutableStateOf(false) }
+    var recordingFile by remember(group.id) { mutableStateOf<File?>(null) }
+    var recorder by remember(group.id) { mutableStateOf<MediaRecorder?>(null) }
+    var isRecording by remember(group.id) { mutableStateOf(false) }
+    var previewVoiceFile by remember(group.id) { mutableStateOf<File?>(null) }
+    var previewDurationMs by remember(group.id) { mutableIntStateOf(0) }
+    var previewPosMs by remember(group.id) { mutableIntStateOf(0) }
+    var previewPlaying by remember(group.id) { mutableStateOf(false) }
+    var previewPlayer by remember(group.id) { mutableStateOf<MediaPlayer?>(null) }
     var playingMsgId by remember { mutableStateOf<String?>(null) }
     var playingTitle by remember { mutableStateOf<String?>(null) }
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     val showScrollToBottom by remember { derivedStateOf { listState.canScrollForward } }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(group.id) {
         onDispose {
             runCatching { recorder?.stop(); recorder?.release() }
             runCatching { mediaPlayer?.stop(); mediaPlayer?.release() }
+            runCatching { previewPlayer?.stop(); previewPlayer?.release() }
+            previewVoiceFile?.let { runCatching { it.delete() } }
+        }
+    }
+
+    LaunchedEffect(previewPlaying) {
+        while (previewPlaying) {
+            val mp = previewPlayer ?: break
+            runCatching { previewPosMs = mp.currentPosition.coerceIn(0, previewDurationMs.coerceAtLeast(1)) }
+            kotlinx.coroutines.delay(80L)
+        }
+    }
+
+    val discardVoicePreview: () -> Unit = {
+        runCatching { previewPlayer?.stop(); previewPlayer?.release() }
+        previewPlayer = null
+        previewPlaying = false
+        previewPosMs = 0
+        previewDurationMs = 0
+        previewVoiceFile?.let { runCatching { it.delete() } }
+        previewVoiceFile = null
+    }
+
+    val toggleVoicePreviewPlay: () -> Unit = {
+        val file = previewVoiceFile
+        if (file != null) {
+            val existing = previewPlayer
+            if (existing != null && previewPlaying) {
+                runCatching { existing.pause() }
+                previewPlaying = false
+            } else if (existing != null) {
+                runCatching { existing.start(); previewPlaying = true }
+            } else {
+                runCatching {
+                    val mp = MediaPlayer().apply {
+                        setDataSource(file.absolutePath)
+                        setOnCompletionListener {
+                            previewPlaying = false
+                            previewPosMs = 0
+                            runCatching { seekTo(0) }
+                        }
+                        prepare()
+                        if (previewPosMs in 1 until duration) seekTo(previewPosMs)
+                        start()
+                    }
+                    previewDurationMs = mp.duration.coerceAtLeast(1000)
+                    previewPlayer = mp
+                    previewPlaying = true
+                }.onFailure { Toast.makeText(context, "Không phát lại được bản ghi", Toast.LENGTH_SHORT).show() }
+            }
+        }
+    }
+
+    val sendVoicePreview: () -> Unit = {
+        val file = previewVoiceFile
+        if (file != null) {
+            runCatching { previewPlayer?.stop(); previewPlayer?.release() }
+            previewPlayer = null
+            previewPlaying = false
+            previewPosMs = 0
+            previewDurationMs = 0
+            previewVoiceFile = null
+            runCatching { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file) }
+                .onSuccess { onSendMedia(MessageType.AUDIO, it) }
+                .onFailure { Toast.makeText(context, "Không gửi được tin thoại", Toast.LENGTH_SHORT).show() }
         }
     }
 
     val startVoiceRecording: () -> Unit = {
+        discardVoicePreview()
         val file = File(context.cacheDir, "zager_group_voice_${System.currentTimeMillis()}.m4a")
         val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(context) else @Suppress("DEPRECATION") MediaRecorder()
         runCatching {
@@ -187,18 +305,25 @@ fun GroupChatScreen(
         }
     }
 
-    val stopVoiceRecording: (Boolean) -> Unit = { send ->
+    val stopVoiceRecording: (Boolean) -> Unit = { preview ->
         runCatching { recorder?.stop() }
         runCatching { recorder?.release() }
         recorder = null
         isRecording = false
         val file = recordingFile
         recordingFile = null
-        if (send && file != null && file.exists() && file.length() > 0L) {
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-            onSendMedia(MessageType.AUDIO, uri)
+        if (preview && file != null && file.exists() && file.length() > 512L) {
+            previewVoiceFile = file
+            previewDurationMs = runCatching {
+                val mp = MediaPlayer().apply { setDataSource(file.absolutePath); prepare() }
+                val d = mp.duration.coerceAtLeast(1000)
+                mp.release()
+                d
+            }.getOrDefault(1000)
+            previewPosMs = 0
         } else {
             file?.delete()
+            if (preview) Toast.makeText(context, "Bản ghi quá ngắn", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -207,11 +332,18 @@ fun GroupChatScreen(
         else Toast.makeText(context, "Cần quyền micro để gửi tin nhắn thoại", Toast.LENGTH_SHORT).show()
     }
 
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) pendingImageUri = uri
-    }
-    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) onSendMedia(MessageType.VIDEO, uri)
+    var showStickerDialog by remember { mutableStateOf(false) }
+    var showScheduleDialog by remember { mutableStateOf(false) }
+    var showPollsDialog by remember { mutableStateOf(false) }
+    var forwardTarget by remember { mutableStateOf<GroupChatMessage?>(null) }
+
+    val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        uris.forEach { uri ->
+            val mime = context.contentResolver.getType(uri).orEmpty()
+            if (mime.startsWith("video/")) onSendMedia(MessageType.VIDEO, uri)
+            else onSendMedia(MessageType.IMAGE, uri)
+        }
     }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) onSendMedia(MessageType.FILE, uri)
@@ -267,6 +399,9 @@ fun GroupChatScreen(
     val bubbleAccent = group.accentColor?.let { Color(it) } ?: MaterialTheme.colorScheme.primary
 
     Scaffold(
+        modifier = if (actionMessage != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            Modifier.blur(14.dp)
+        } else Modifier,
         topBar = {
             TopAppBar(
                 title = {
@@ -302,6 +437,9 @@ fun GroupChatScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showListenPicker = true }) {
+                        Text("🎧", fontSize = 18.sp)
+                    }
                     IconButton(onClick = { showSearch = !showSearch; if (!showSearch) searchQuery = "" }) {
                         Icon(Icons.Rounded.Search, contentDescription = "Tìm tin nhắn")
                     }
@@ -420,7 +558,41 @@ fun GroupChatScreen(
                         }
                         Row {
                             TextButton(onClick = { stopVoiceRecording(false) }) { Text("Hủy") }
-                            Button(onClick = { stopVoiceRecording(true) }) { Text("Gửi") }
+                            Button(onClick = { stopVoiceRecording(true) }) { Text("Dừng & nghe thử") }
+                        }
+                    }
+                } else if (previewVoiceFile != null) {
+                    val durSec = (previewDurationMs / 1000).coerceAtLeast(1)
+                    val curSec = ((if (previewPlaying || previewPosMs > 0) previewPosMs else previewDurationMs) / 1000).coerceAtLeast(0)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        IconButton(onClick = { discardVoicePreview() }) {
+                            Icon(Icons.Rounded.Delete, contentDescription = "Xóa bản ghi", tint = MaterialTheme.colorScheme.error)
+                        }
+                        IconButton(onClick = { toggleVoicePreviewPlay() }) {
+                            Icon(
+                                imageVector = if (previewPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (previewPlaying) "Tạm dừng" else "Nghe thử",
+                                tint = bubbleAccent
+                            )
+                        }
+                        Slider(
+                            value = if (previewDurationMs > 0) (previewPosMs.toFloat() / previewDurationMs.toFloat()).coerceIn(0f, 1f) else 0f,
+                            onValueChange = { frac ->
+                                val seekMs = (frac * previewDurationMs).toInt()
+                                previewPosMs = seekMs
+                                runCatching { previewPlayer?.seekTo(seekMs) }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text("%d:%02d".format(curSec / 60, curSec % 60), style = MaterialTheme.typography.labelSmall)
+                        IconButton(onClick = { sendVoicePreview() }) {
+                            Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Gửi tin thoại", tint = bubbleAccent)
                         }
                     }
                 } else {
@@ -436,19 +608,26 @@ fun GroupChatScreen(
                             }
                             DropdownMenu(expanded = showAttachMenu, onDismissRequest = { showAttachMenu = false }) {
                                 DropdownMenuItem(
-                                    text = { Text("Gửi ảnh") },
+                                    text = { Text("Ảnh & Video (chọn nhiều)") },
                                     leadingIcon = { Icon(Icons.Rounded.Image, null) },
-                                    onClick = { showAttachMenu = false; imagePicker.launch("image/*") }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Gửi video") },
-                                    leadingIcon = { Icon(Icons.Rounded.Videocam, null) },
-                                    onClick = { showAttachMenu = false; videoPicker.launch("video/*") }
+                                    onClick = { showAttachMenu = false; mediaPicker.launch(arrayOf("image/*", "video/*")) }
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Gửi tệp") },
                                     leadingIcon = { Icon(Icons.Rounded.AttachFile, null) },
                                     onClick = { showAttachMenu = false; filePicker.launch("*/*") }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("🎭 Sticker") },
+                                    onClick = { showAttachMenu = false; showStickerDialog = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("⏰ Hẹn giờ gửi") },
+                                    onClick = { showAttachMenu = false; showScheduleDialog = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("📊 Bình chọn nhóm") },
+                                    onClick = { showAttachMenu = false; onRefreshPolls(); showPollsDialog = true }
                                 )
                             }
                         }
@@ -567,6 +746,41 @@ fun GroupChatScreen(
                 }
             }
 
+            if (listenTogetherState != null && listenTogetherState.groupId == group.id) {
+                ListenTogetherBanner(
+                    state = listenTogetherState,
+                    currentUserId = currentUserId,
+                    positionMs = listenPositionMs,
+                    durationMs = listenDurationMs,
+                    volume = listenVolume,
+                    onJoin = { onListenTogetherAction("join", null, 0L, null) },
+                    onDismissInvite = { onListenTogetherAction("dismiss", null, 0L, null) },
+                    onTogglePlay = {
+                        val nextAct = if (listenTogetherState.isPlaying) "pause" else "resume"
+                        onListenTogetherAction(nextAct, listenTogetherState.currentTrack, listenPositionMs, null)
+                    },
+                    onSeek = { targetMs -> onListenTogetherAction("seek", null, targetMs, null) },
+                    onSkip = { onListenTogetherAction("skip", null, 0L, "force") },
+                    onResync = { onListenTogetherAction("resync", null, listenPositionMs, null) },
+                    onOpenQueue = { showListenQueue = true },
+                    onAddSong = { showListenPicker = true },
+                    onToggleMv = { onListenTogetherAction("toggle_mv", null, 0L, null) },
+                    onToggleHostOnly = { onListenTogetherAction("toggle_host_only", null, 0L, null) },
+                    onVolumeChange = onListenVolumeChange,
+                    onReact = { emoji -> onListenTogetherAction("react", null, 0L, emoji) },
+                    onCloseOrLeave = {
+                        val canClose = !listenTogetherState.hostOnly || listenTogetherState.hostUserId == currentUserId
+                        onListenTogetherAction(if (canClose) "close" else "leave", null, 0L, null)
+                    },
+                    sleepTimerLabel = sleepTimerLabel,
+                    onOpenLyrics = { showLyrics = true },
+                    onToggleLoop = { onListenTogetherAction("set_loop", null, 0L, null) },
+                    onToggleShuffle = { onListenTogetherAction("toggle_shuffle", null, 0L, null) },
+                    onSaveTrack = { savePlaylistTrack = listenTogetherState.currentTrack },
+                    onOpenSleepTimer = { showSleepTimer = true }
+                )
+            }
+
             val pinnedList = remember(messages) { messages.filter { it.isPinned && !it.isDeleted } }
             if (pinnedList.isNotEmpty()) {
                 val safePinIdx = pinnedIdx.coerceIn(0, pinnedList.lastIndex)
@@ -683,10 +897,13 @@ fun GroupChatScreen(
                                         )
                                     }
 
+                                    var msgBounds by remember { mutableStateOf<Rect?>(null) }
                                     Surface(
                                         color = if (mine) bubbleAccent else MaterialTheme.colorScheme.surfaceVariant,
                                         shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier.combinedClickable(
+                                        modifier = Modifier
+                                            .onGloballyPositioned { msgBounds = it.boundsInWindow() }
+                                            .combinedClickable(
                                             onClick = {
                                                 if (!message.isDeleted) {
                                                     val fid = message.fileId
@@ -730,7 +947,10 @@ fun GroupChatScreen(
                                                 }
                                             },
                                             onLongClick = {
-                                                if (!message.isDeleted) actionMessage = message
+                                                if (!message.isDeleted) {
+                                                    actionMessageBounds = msgBounds
+                                                    actionMessage = message
+                                                }
                                             }
                                         )
                                     ) {
@@ -795,19 +1015,33 @@ fun GroupChatScreen(
                                                         }
                                                     }
                                                     MessageType.VIDEO -> {
-                                                        Row(
-                                                            verticalAlignment = Alignment.CenterVertically,
+                                                        val vidUrl = message.fileId?.let(resolveFileUrl)
+                                                        Column(
                                                             modifier = Modifier
                                                                 .fillMaxWidth()
-                                                                .clip(RoundedCornerShape(10.dp))
-                                                                .background(Color.Black.copy(alpha = 0.25f))
-                                                                .padding(10.dp)
+                                                                .clip(RoundedCornerShape(12.dp))
+                                                                .background(Color.Black.copy(alpha = 0.28f))
                                                         ) {
-                                                            Icon(Icons.Rounded.PlayCircleFilled, null, tint = Color.White, modifier = Modifier.size(32.dp))
-                                                            Spacer(Modifier.width(8.dp))
-                                                            Column(Modifier.weight(1f)) {
-                                                                Text(message.fileName ?: "Video", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                                Text("Chạm để xem video trong app", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.8f))
+                                                            if (vidUrl != null) {
+                                                                VideoThumbnailPreview(
+                                                                    videoUrl = vidUrl,
+                                                                    showCenterPlay = true,
+                                                                    showDurationBadge = true,
+                                                                    modifier = Modifier
+                                                                        .fillMaxWidth()
+                                                                        .height(148.dp)
+                                                                )
+                                                            }
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                                            ) {
+                                                                Icon(Icons.Rounded.PlayCircleFilled, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                                                Spacer(Modifier.width(6.dp))
+                                                                Column(Modifier.weight(1f)) {
+                                                                    Text(message.fileName ?: "Video", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                                                                    Text("Chạm để phát ngay", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.8f))
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -895,6 +1129,19 @@ fun GroupChatScreen(
                         }
                     }
                 }
+                val otherReaders = readReceipts.filter { it.userId != currentUserId }
+                if (otherReaders.isNotEmpty()) {
+                    item(key = "group_read_receipts") {
+                        Text(
+                            text = "Đã xem: " + otherReaders.take(5).joinToString(", ") { it.displayName } +
+                                if (otherReaders.size > 5) " +${otherReaders.size - 5}" else "",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.End
+                        )
+                    }
+                }
             }
             if (showScrollToBottom) {
                 SmallFloatingActionButton(
@@ -914,36 +1161,52 @@ fun GroupChatScreen(
         }
     }
 
-    // Image compression choice before upload
-    val pendingImg = pendingImageUri
-    if (pendingImg != null) {
-        AlertDialog(
-            onDismissRequest = { pendingImageUri = null },
-            title = { Text("Gửi hình ảnh") },
-            text = { Text("Bạn muốn nén ảnh để gửi nhanh hơn hay giữ nguyên chất lượng gốc?") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        pendingImageUri = null
-                        val compressed = runCatching { FileUtils.compressImageForSending(context, pendingImg) }.getOrDefault(pendingImg)
-                        onSendMedia(MessageType.IMAGE, compressed)
-                    }
-                ) { Text("Nén ảnh") }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = { pendingImageUri = null; onSendMedia(MessageType.IMAGE, pendingImg) }) {
-                        Text("Ảnh gốc")
-                    }
-                    TextButton(onClick = { pendingImageUri = null }) { Text("Hủy") }
-                }
-            }
+
+
+    forwardTarget?.let { target ->
+        ForwardMessageDialog(
+            friends = friends,
+            groups = allGroups,
+            onConfirm = { targets -> onForwardMessage(target, targets) },
+            onDismiss = { forwardTarget = null }
+        )
+    }
+
+    if (showStickerDialog) {
+        StickerPickerDialog(
+            stickers = stickers,
+            resolveFileUrl = resolveFileUrl,
+            onPickBuiltin = { txt -> onSendText(txt, replyingTo?.id); replyingTo = null },
+            onPickCustom = { stk -> onSendSticker(stk) },
+            onAddSticker = onAddSticker,
+            onDeleteSticker = onDeleteSticker,
+            onDismiss = { showStickerDialog = false }
+        )
+    }
+
+    if (showScheduleDialog) {
+        ScheduleMessageDialog(
+            pending = scheduledMessages.filter { it.targetKind == "group" && it.targetId == group.id },
+            onCreate = { content, mins -> onScheduleMessage(content, mins) },
+            onCancelItem = onCancelScheduled,
+            onDismiss = { showScheduleDialog = false }
+        )
+    }
+
+    if (showPollsDialog) {
+        GroupPollsDialog(
+            currentUserId = currentUserId,
+            polls = polls,
+            onVote = onVotePoll,
+            onCreatePoll = onCreatePoll,
+            onDismiss = { showPollsDialog = false }
         )
     }
 
     // Long-press message actions
     val selectedMsg = actionMessage
     if (selectedMsg != null) {
+        val copyText = selectedMsg.content.ifBlank { selectedMsg.fileName ?: "" }.trim()
         MessageActionDialog(
             previewText = if (selectedMsg.type == MessageType.TEXT) selectedMsg.content else (selectedMsg.fileName ?: selectedMsg.type.name),
             currentUserId = currentUserId,
@@ -956,6 +1219,16 @@ fun GroupChatScreen(
                 onMessageAction(selectedMsg, if (remove) "unreact" else "react", emoji)
             },
             onReply = { replyingTo = selectedMsg },
+            onForward = { forwardTarget = selectedMsg },
+            onCopy = if (copyText.isNotBlank()) {
+                {
+                    clipboardManager.setText(AnnotatedString(copyText))
+                    Toast.makeText(context, "Đã sao chép", Toast.LENGTH_SHORT).show()
+                }
+            } else null,
+            anchorBounds = actionMessageBounds,
+            bubbleColor = if (selectedMsg.fromUserId == currentUserId) bubbleAccent else MaterialTheme.colorScheme.surfaceVariant,
+            imagePreviewUrl = if (selectedMsg.type == MessageType.IMAGE && !selectedMsg.isDeleted) selectedMsg.fileId?.let(resolveFileUrl) else null,
             onTogglePin = {
                 onMessageAction(selectedMsg, if (selectedMsg.isPinned) "unpin" else "pin", null)
             },
@@ -966,17 +1239,20 @@ fun GroupChatScreen(
             onRecall = {
                 onMessageAction(selectedMsg, "delete", null)
             },
-            onDismiss = { actionMessage = null }
+            onDismiss = {
+                actionMessage = null
+                actionMessageBounds = null
+            }
         )
     }
 
     val editing = editingMessage
     if (editing != null) {
-        AlertDialog(
+        SoftGlassDialog(
             onDismissRequest = { editingMessage = null },
             title = { Text("Sửa tin nhắn") },
             text = {
-                OutlinedTextField(
+                OutlinedTextField(shape = SoftGlassFieldShape, 
                     value = editDraft,
                     onValueChange = { editDraft = it },
                     modifier = Modifier.fillMaxWidth()
@@ -1064,7 +1340,7 @@ fun GroupChatScreen(
     // Members Dialog
     if (showMembers) {
         val memberIds = group.members.map { it.id }.toSet()
-        AlertDialog(
+        SoftGlassDialog(
             onDismissRequest = { showMembers = false },
             title = { Text("Thành viên nhóm (${group.members.size})") },
             text = {
@@ -1137,7 +1413,7 @@ fun GroupChatScreen(
         var allowedEditorIds by remember(group.id, group.infoEditUserIds) { mutableStateOf(group.infoEditUserIds.toSet()) }
         var wallpaperDraft by remember(group.id, group.wallpaper) { mutableStateOf(group.wallpaper) }
 
-        AlertDialog(
+        SoftGlassDialog(
             onDismissRequest = { showSettings = false },
             title = { Text("Cài đặt nhóm") },
             text = {
@@ -1175,7 +1451,7 @@ fun GroupChatScreen(
 
                     if (canEditInfo) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
+                            OutlinedTextField(shape = SoftGlassFieldShape, 
                                 value = groupNameDraft,
                                 onValueChange = { groupNameDraft = it },
                                 label = { Text("Tên nhóm") },
@@ -1245,7 +1521,7 @@ fun GroupChatScreen(
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedTextField(
+                        OutlinedTextField(shape = SoftGlassFieldShape, 
                             value = wallpaperDraft,
                             onValueChange = { wallpaperDraft = it },
                             label = { Text("Mã màu nền (#RRGGBB)") },
@@ -1304,7 +1580,7 @@ fun GroupChatScreen(
     }
 
     if (confirmClear) {
-        AlertDialog(
+        SoftGlassDialog(
             onDismissRequest = { confirmClear = false },
             title = { Text("Xóa tin nhắn nhóm") },
             text = { Text("Lịch sử tin nhắn nhóm sẽ chỉ bị xóa trên tài khoản của bạn. Các thành viên khác vẫn thấy bình thường.") },
@@ -1319,7 +1595,7 @@ fun GroupChatScreen(
     }
 
     if (confirmLeave) {
-        AlertDialog(
+        SoftGlassDialog(
             onDismissRequest = { confirmLeave = false },
             title = { Text("Rời nhóm ${group.name}?") },
             text = { Text("Bạn sẽ không còn nhận tin nhắn từ nhóm này. Nếu bạn là Trưởng nhóm, quyền trưởng nhóm sẽ tự động chuyển cho thành viên khác.") },
@@ -1330,6 +1606,77 @@ fun GroupChatScreen(
                 ) { Text("Rời nhóm") }
             },
             dismissButton = { TextButton(onClick = { confirmLeave = false }) { Text("Hủy") } }
+        )
+    }
+
+    if (showListenPicker) {
+        val roomMatches = listenTogetherState != null && listenTogetherState.groupId == group.id
+        MultiSourceMusicPickerDialog(
+            title = "🎧 Nghe nhạc chung nhóm (Full bài)",
+            onSearchYoutube = onSearchYoutube,
+            onSearchQuick30s = onSearchMusic,
+            onUploadAudioFile = onUploadListenAudio,
+            hasActiveRoom = roomMatches,
+            onPlayNow = { track ->
+                showListenPicker = false
+                val canPlay = !roomMatches || !listenTogetherState!!.hostOnly || listenTogetherState.hostUserId == currentUserId
+                onListenTogetherAction(if (canPlay) "play" else "queue_add", track, 0L, null)
+            },
+            onAddToQueue = { track ->
+                showListenPicker = false
+                onListenTogetherAction("queue_add", track, 0L, null)
+            },
+            onDismiss = { showListenPicker = false },
+            onLoadPlaylists = onLoadPlaylists,
+            onLoadPlaylistIntoRoom = { tracks, replace ->
+                showListenPicker = false
+                onLoadPlaylistIntoRoom(tracks, replace)
+            },
+            onDeletePlaylist = onDeletePlaylist,
+            onUpdatePlaylistTracks = onUpdatePlaylistTracks
+        )
+    }
+    if (showListenQueue && listenTogetherState != null && listenTogetherState.groupId == group.id) {
+        val canCtl = !listenTogetherState.hostOnly || listenTogetherState.hostUserId == currentUserId
+        ListenQueueDialog(
+            queue = listenTogetherState.queue,
+            canControl = canCtl,
+            onAddSong = { showListenPicker = true },
+            onRemove = { tid -> onListenTogetherAction("queue_remove", null, 0L, tid) },
+            onDismiss = { showListenQueue = false },
+            currentUserId = currentUserId,
+            onVote = { tid -> onListenTogetherAction("vote_track", null, 0L, tid) },
+            onMove = { tid, dir -> onListenTogetherAction("move_track", null, 0L, "$tid|$dir") },
+            onSaveTrack = { t -> savePlaylistTrack = t }
+        )
+    }
+    if (showLyrics && listenTogetherState != null && listenTogetherState.groupId == group.id) {
+        val canSeek = !listenTogetherState.hostOnly || listenTogetherState.hostUserId == currentUserId
+        KaraokeLyricsDialog(
+            track = listenTogetherState.currentTrack,
+            positionMs = listenPositionMs,
+            canSeek = canSeek,
+            onFetchLyrics = onFetchLyrics,
+            onSeek = { targetMs -> onListenTogetherAction("seek", null, targetMs, null) },
+            onDismiss = { showLyrics = false }
+        )
+    }
+    if (savePlaylistTrack != null) {
+        SaveToPlaylistDialog(
+            track = savePlaylistTrack!!,
+            onLoadPlaylists = onLoadPlaylists,
+            onCreatePlaylist = onCreatePlaylist,
+            onAddToPlaylist = onAddToPlaylist,
+            onDone = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
+            onDismiss = { savePlaylistTrack = null }
+        )
+    }
+    if (showSleepTimer) {
+        SleepTimerDialog(
+            currentLabel = sleepTimerLabel,
+            onSelectMinutes = onSetSleepTimerMinutes,
+            onAfterTrack = onSetSleepAfterTrack,
+            onDismiss = { showSleepTimer = false }
         )
     }
 }

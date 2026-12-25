@@ -7,6 +7,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -14,12 +17,27 @@ concurrency:
 jobs:
   build:
     name: Build Debug APK
-    if: false # Tạm ngừng build APK, chỉ build iOS IPA
     runs-on: ubuntu-latest
+    outputs:
+      version_name: ${{ steps.version.outputs.version_name }}
+      version_code: ${{ steps.version.outputs.version_code }}
 
     steps:
       - name: Checkout source code
         uses: actions/checkout@v4
+
+      - name: Extract app version
+        id: version
+        run: |
+          VERSION_NAME=$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)"/\1/')
+          VERSION_CODE=$(grep -oE 'versionCode\s*=\s*[0-9]+' app/build.gradle.kts | head -n1 | grep -oE '[0-9]+')
+          if [ -z "$VERSION_NAME" ] || [ -z "$VERSION_CODE" ]; then
+            echo "Failed to extract versionName/versionCode from app/build.gradle.kts" >&2
+            exit 1
+          fi
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "Detected Zager v${VERSION_NAME} (code ${VERSION_CODE})"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -35,11 +53,17 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
 
+      - name: Prepare versioned APK
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/Zager-v${{ steps.version.outputs.version_name }}.apk"
+          ls -lh dist/
+
       - name: Upload Zager APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Zager-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: dist/Zager-v${{ steps.version.outputs.version_name }}.apk
           if-no-files-found: error
 
   build-ios:
@@ -88,3 +112,53 @@ jobs:
           name: Zager-iOS-ipa
           path: ios/Zager-iOS.ipa
           if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [ build, build-ios ]
+    if: always() && github.event_name != 'pull_request' && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download APK Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Zager-debug-apk
+          path: release-assets
+
+      - name: Download iOS IPA Artifact (if built)
+        if: needs.build-ios.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: Zager-iOS-ipa
+          path: ios-tmp
+
+      - name: Rename iOS IPA with version
+        if: needs.build-ios.result == 'success'
+        run: |
+          if [ -f ios-tmp/Zager-iOS.ipa ]; then
+            mv ios-tmp/Zager-iOS.ipa "release-assets/Zager-iOS-v${{ needs.build.outputs.version_name }}.ipa"
+          fi
+
+      - name: List Release Assets
+        run: ls -lh release-assets/
+
+      - name: Create or Update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION_NAME: ${{ needs.build.outputs.version_name }}
+          VERSION_CODE: ${{ needs.build.outputs.version_code }}
+        run: |
+          TAG="V${VERSION_NAME}"
+          if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Updating existing release $TAG..."
+            gh release upload "$TAG" release-assets/* --clobber -R "${{ github.repository }}"
+          else
+            echo "Creating new release $TAG (versionCode $VERSION_CODE)..."
+            gh release create "$TAG" release-assets/* \
+              -R "${{ github.repository }}" \
+              --title "$TAG" \
+              --target "${{ github.sha }}" \
+              --latest \
+              --generate-notes
+          fi

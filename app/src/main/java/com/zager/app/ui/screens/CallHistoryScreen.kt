@@ -22,8 +22,23 @@ import java.util.Locale
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CallHistoryScreen(history: List<CallHistoryItem>, friends: List<Friend>, onBack: () -> Unit, onCall: (Friend, Boolean) -> Unit) {
-    Scaffold(topBar = { TopAppBar(title = { Text("Lịch sử cuộc gọi", fontWeight = FontWeight.Bold) }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Quay lại") } }) }) { padding ->
-        if (history.isEmpty()) Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) { Text("Chưa có cuộc gọi") }
+    SoftGlassBackdrop {
+    Scaffold(
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                    titleContentColor = MaterialTheme.colorScheme.onBackground,
+                    navigationIconContentColor = MaterialTheme.colorScheme.onBackground
+                ),
+                title = { Text("Lịch sử cuộc gọi", fontWeight = FontWeight.Bold) },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Quay lại") } }
+            )
+        }
+    ) { padding ->
+        if (history.isEmpty()) Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) { Text("Chưa có cuộc gọi", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         else LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(12.dp)) {
             items(history, key = { it.id }) { item ->
                 val friend = friends.firstOrNull { it.id == item.peerId }
@@ -32,11 +47,11 @@ fun CallHistoryScreen(history: List<CallHistoryItem>, friends: List<Friend>, onB
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(item.peerName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Text("${if (item.direction == "OUTGOING") "Đi" else "Đến"} • ${if (item.isVideo) "Video" else "Thoại"} • ${item.outcome.lowercase()}", style = MaterialTheme.typography.bodySmall)
+                        Text("${if (item.direction == "OUTGOING") "Đi" else "Đến"} • ${if (item.isVideo) "Video" else "Thoại"} • ${item.outcome.lowercase()}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Column(horizontalAlignment = Alignment.End) {
-                        Text(SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(item.endedAt)), style = MaterialTheme.typography.labelSmall)
-                        Text("${item.durationSeconds / 60}:${(item.durationSeconds % 60).toString().padStart(2, '0')}", style = MaterialTheme.typography.labelSmall)
+                        Text(SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(item.endedAt)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${item.durationSeconds / 60}:${(item.durationSeconds % 60).toString().padStart(2, '0')}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (friend != null) {
                         IconButton(onClick = { onCall(friend, item.isVideo) }) {
@@ -47,5 +62,6 @@ fun CallHistoryScreen(history: List<CallHistoryItem>, friends: List<Friend>, onB
                 HorizontalDivider()
             }
         }
+    }
     }
 }

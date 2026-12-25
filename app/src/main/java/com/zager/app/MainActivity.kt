@@ -22,6 +22,9 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -32,7 +35,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -40,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -53,7 +59,6 @@ import com.zager.app.data.IncomingP2PFileOffer
 import com.zager.app.data.MessageReaction
 import com.zager.app.data.MessageType
 import com.zager.app.data.RealtimeEvent
-import com.zager.app.data.ReminderItem
 import com.zager.app.data.ServerAppConfig
 import com.zager.app.data.SystemBroadcast
 import com.zager.app.data.UserAccount
@@ -68,8 +73,12 @@ import com.zager.app.ui.screens.FriendsScreen
 import com.zager.app.ui.screens.GroupsScreen
 import com.zager.app.ui.screens.GroupChatScreen
 import com.zager.app.ui.screens.RemindersScreen
+import com.zager.app.ui.screens.ProfileWallScreen
+import com.zager.app.ui.screens.ChatLockPinDialog
 import com.zager.app.ui.screens.SettingsScreen
 import com.zager.app.ui.theme.ZagerTheme
+import com.zager.app.util.CallActionReceiver
+import com.zager.app.util.CallAudioHelper
 import com.zager.app.util.FileUtils
 import com.zager.app.util.NotificationHelper
 import com.zager.app.util.P2PFileTransferHost
@@ -100,9 +109,36 @@ private sealed interface ZagerRoute {
     data object Groups : ZagerRoute
     data class GroupChat(val groupId: String) : ZagerRoute
     data object CallHistory : ZagerRoute
+    data class Profile(val userId: String) : ZagerRoute
+    data object Feed : ZagerRoute
 }
 
-class MainActivity : ComponentActivity() {
+class MainActivity : androidx.fragment.app.FragmentActivity() {
+    companion object {
+        @Volatile var isInCallRoute: Boolean = false
+        val isInPipModeFlow = kotlinx.coroutines.flow.MutableStateFlow(false)
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInCallRoute) {
+            runCatching {
+                val params = android.app.PictureInPictureParams.Builder()
+                    .setAspectRatio(android.util.Rational(9, 16))
+                    .build()
+                enterPictureInPictureMode(params)
+            }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: android.content.res.Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipModeFlow.value = isInPictureInPictureMode
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -110,8 +146,64 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
 
         setContent {
-            ZagerOnlineApp(prefs = ZagerApp.prefs, api = ZagerApp.api)
+            val isInPip by isInPipModeFlow.collectAsState()
+            val inBubble = remember {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && isLaunchedFromBubble
+            }
+            if (inBubble) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    ZagerOnlineApp(prefs = ZagerApp.prefs, api = ZagerApp.api, isInPip = isInPip)
+                    androidx.compose.material3.Surface(
+                        onClick = {
+                            val fid = ZagerApp.activeChatFriendId
+                                ?: intent?.getStringExtra(NotificationHelper.EXTRA_OPEN_FRIEND_ID)
+                            NotificationHelper.clearMessageNotifications(this@MainActivity)
+                            val openFullIntent = Intent(this@MainActivity, MainActivity::class.java).apply {
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                if (!fid.isNullOrBlank()) {
+                                    putExtra(NotificationHelper.EXTRA_OPEN_FRIEND_ID, fid)
+                                }
+                            }
+                            startActivity(openFullIntent)
+                        },
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
+                        color = androidx.compose.ui.graphics.Color(0xE60F172A),
+                        contentColor = androidx.compose.ui.graphics.Color(0xFF22D3EE),
+                        shadowElevation = androidx.compose.ui.unit.Dp(6f),
+                        border = androidx.compose.foundation.BorderStroke(
+                            androidx.compose.ui.unit.Dp(1f),
+                            androidx.compose.ui.graphics.Color(0x4422D3EE)
+                        ),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(
+                                top = androidx.compose.ui.unit.Dp(10f),
+                                end = androidx.compose.ui.unit.Dp(10f)
+                            )
+                    ) {
+                        Text(
+                            text = "↗ Mở app",
+                            style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(
+                                horizontal = androidx.compose.ui.unit.Dp(10f),
+                                vertical = androidx.compose.ui.unit.Dp(5f)
+                            )
+                        )
+                    }
+                }
+            } else {
+                ZagerOnlineApp(prefs = ZagerApp.prefs, api = ZagerApp.api, isInPip = isInPip)
+            }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val inBubble = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && isLaunchedFromBubble
+        if (!inBubble) {
+            NotificationHelper.clearMessageNotifications(this)
+        }
+        com.zager.app.util.ListenTogetherService.onActivityResumed()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -121,6 +213,31 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        val callId = intent?.getStringExtra(CallActionReceiver.EXTRA_CALL_ID)
+        if (!callId.isNullOrBlank()) {
+            val callerId = intent.getStringExtra(CallActionReceiver.EXTRA_CALLER_ID).orEmpty()
+            val callerName = intent.getStringExtra(CallActionReceiver.EXTRA_CALLER_NAME) ?: "Bạn bè"
+            val isVideo = intent.getBooleanExtra(CallActionReceiver.EXTRA_CALL_IS_VIDEO, false)
+            val autoAnswer = intent.getBooleanExtra(CallActionReceiver.EXTRA_CALL_AUTO_ANSWER, false)
+            intent.removeExtra(CallActionReceiver.EXTRA_CALL_ID)
+            if (callerId.isNotBlank()) {
+                ZagerApp.pendingIncomingCall.value = IncomingCallOffer(
+                    callId = callId,
+                    fromUserId = callerId,
+                    fromDisplayName = callerName,
+                    isVideo = isVideo
+                )
+                if (autoAnswer) {
+                    ZagerApp.pendingAutoAnswerCallId.value = callId
+                }
+            }
+            return
+        }
+        val gid = intent?.getStringExtra(NotificationHelper.EXTRA_OPEN_GROUP_ID)
+        if (!gid.isNullOrBlank()) {
+            ZagerApp.pendingOpenGroupId.value = gid
+            return
+        }
         val fid = intent?.getStringExtra(NotificationHelper.EXTRA_OPEN_FRIEND_ID)
         if (!fid.isNullOrBlank()) {
             ZagerApp.pendingOpenFriendId.value = fid
@@ -134,7 +251,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun ZagerOnlineApp(
     prefs: ZagerPreferences,
-    api: ZagerApiClient
+    api: ZagerApiClient,
+    isInPip: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -143,6 +261,30 @@ private fun ZagerOnlineApp(
     val settings by prefs.settings.collectAsState()
     val wsConnected by api.wsConnected.collectAsState()
     val pendingOpenFriend by ZagerApp.pendingOpenFriendId.collectAsState()
+    val listenTogetherState by com.zager.app.util.ListenTogetherService.roomState.collectAsState()
+    val listenPosMs by com.zager.app.util.ListenTogetherService.positionMs.collectAsState()
+    val listenDurMs by com.zager.app.util.ListenTogetherService.durationMs.collectAsState()
+    val listenVolume by com.zager.app.util.ListenTogetherService.volume.collectAsState()
+    val listenReactions by com.zager.app.util.ListenTogetherService.reactions.collectAsState()
+    val listenWebView by com.zager.app.util.ListenTogetherService.liveWebView.collectAsState()
+    val listenSleepLabel by com.zager.app.util.ListenTogetherService.sleepTimerLabel.collectAsState()
+    var storySelectedMusic by remember { mutableStateOf<com.zager.app.data.MusicTrack?>(null) }
+    var showStoryMusicPicker by remember { mutableStateOf(false) }
+
+    fun sendListenAction(
+        friendId: String?,
+        groupId: String?,
+        action: String,
+        track: com.zager.app.data.MusicTrack?,
+        posMs: Long,
+        extra: String?
+    ) {
+        com.zager.app.util.ListenTogetherService.sendAction(context, friendId, groupId, action, track, posMs, extra)
+    }
+
+    fun updateListenVolume(v: Float) {
+        com.zager.app.util.ListenTogetherService.setVolume(context, v)
+    }
     val pendingAddUsername by ZagerApp.pendingAddUsername.collectAsState()
 
     var restoringSession by remember { mutableStateOf(true) }
@@ -153,10 +295,54 @@ private fun ZagerOnlineApp(
     var groups by remember { mutableStateOf<List<GroupInfo>>(emptyList()) }
     var groupMessages by remember { mutableStateOf<List<GroupChatMessage>>(emptyList()) }
     var chatPreferencesByFriend by remember { mutableStateOf<Map<String, com.zager.app.data.ChatPreferences>>(emptyMap()) }
+    var notes by remember { mutableStateOf<List<com.zager.app.data.UserNote>>(emptyList()) }
+    var stories by remember { mutableStateOf<List<com.zager.app.data.StoryItem>>(emptyList()) }
+    var feedPosts by remember { mutableStateOf<List<com.zager.app.data.FeedPost>>(emptyList()) }
+    var feedLoading by remember { mutableStateOf(false) }
+    var pendingStoryUri by remember { mutableStateOf<Pair<String, Uri>?>(null) }
+    var storyCaptionDraft by remember { mutableStateOf("") }
+    var pendingCropEdit by remember { mutableStateOf<Triple<Uri, com.zager.app.ui.screens.CropMode, (Uri) -> Unit>?>(null) }
+    var pendingImageEdit by remember { mutableStateOf<Pair<Uri, (Uri) -> Unit>?>(null) }
+    var pendingVideoEdit by remember { mutableStateOf<Pair<Uri, (Uri, java.io.File?, String) -> Unit>?>(null) }
+    var preBakedStoryThumb by remember { mutableStateOf<java.io.File?>(null) }
+    val storyPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val mime = context.contentResolver.getType(uri) ?: ""
+            val mType = if (mime.startsWith("video/")) "VIDEO" else "IMAGE"
+            preBakedStoryThumb = null
+            if (mType == "VIDEO") {
+                pendingVideoEdit = uri to { editedUri, bakedThumb, overlayText ->
+                    preBakedStoryThumb = bakedThumb
+                    storyCaptionDraft = overlayText
+                    pendingStoryUri = "VIDEO" to editedUri
+                }
+            } else {
+                pendingImageEdit = uri to { editedUri ->
+                    storyCaptionDraft = ""
+                    pendingStoryUri = "IMAGE" to editedUri
+                }
+            }
+        }
+    }
+    var stickers by remember { mutableStateOf<List<com.zager.app.data.PersonalSticker>>(emptyList()) }
+    var folders by remember { mutableStateOf<List<com.zager.app.data.ChatFolder>>(emptyList()) }
+    var scheduledMessages by remember { mutableStateOf<List<com.zager.app.data.ScheduledMessageItem>>(emptyList()) }
+    var activeProfileWall by remember { mutableStateOf<com.zager.app.data.UserProfileWall?>(null) }
+    var profileLoading by remember { mutableStateOf(false) }
+    var profileParentRoute by remember { mutableStateOf<ZagerRoute>(ZagerRoute.Friends) }
+    var groupPolls by remember { mutableStateOf<List<com.zager.app.data.GroupPoll>>(emptyList()) }
+    var groupReadReceipts by remember { mutableStateOf<List<com.zager.app.data.GroupReadReceipt>>(emptyList()) }
+    var lockedChatKeys by remember { mutableStateOf(prefs.getLockedChatKeys()) }
+    var pendingUnlockTarget by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    var settingNewChatPinFor by remember { mutableStateOf<String?>(null) }
     var privacySettings by remember { mutableStateOf(com.zager.app.data.PrivacySettings()) }
     var chatMessages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
     var typingUsers by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var reminders by remember { mutableStateOf(prefs.loadReminders()) }
+    var typingModes by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var notifications by remember { mutableStateOf<List<com.zager.app.data.NotificationItem>>(emptyList()) }
+    var unreadNotifCount by remember { mutableIntStateOf(0) }
+    var incomingFriendRequests by remember { mutableStateOf<List<com.zager.app.data.FriendRequestItem>>(emptyList()) }
+    var outgoingFriendRequests by remember { mutableStateOf<List<com.zager.app.data.FriendRequestItem>>(emptyList()) }
     var callHistory by remember { mutableStateOf<List<CallHistoryItem>>(emptyList()) }
     var storedFiles by remember { mutableStateOf<List<com.zager.app.data.StoredFileItem>>(emptyList()) }
     var deviceSessions by remember { mutableStateOf<List<com.zager.app.data.DeviceSession>>(emptyList()) }
@@ -176,6 +362,53 @@ private fun ZagerOnlineApp(
     }
 
     var route by remember { mutableStateOf<ZagerRoute>(ZagerRoute.Friends) }
+
+    suspend fun uploadListenAudioFile(uri: Uri, customTitle: String): Result<com.zager.app.data.MusicTrack> {
+        val tk = authToken ?: return Result.failure(Exception("Chưa đăng nhập"))
+        val me = currentUser ?: return Result.failure(Exception("Chưa đăng nhập"))
+        return api.uploadFileChunked(context, ZagerPreferences.DEFAULT_SERVER_URL, tk, uri) { }
+            .map { res ->
+                val cleanTitle = customTitle.ifBlank { res.fileName.substringBeforeLast('.') }.ifBlank { "File nhạc" }
+                com.zager.app.data.MusicTrack(
+                    id = "file_${res.fileId}",
+                    title = cleanTitle.take(90),
+                    artist = me.displayName,
+                    sourceType = "file",
+                    fileId = res.fileId
+                )
+            }
+    }
+
+    // Discover active rooms on app open so late joiners see the Join banner immediately
+    LaunchedEffect(authToken, currentUser?.id) {
+        val tk = authToken ?: return@LaunchedEffect
+        val me = currentUser ?: return@LaunchedEffect
+        if (listenTogetherState != null) return@LaunchedEffect
+        api.getActiveListenRooms(ZagerPreferences.DEFAULT_SERVER_URL, tk, me.id)
+            .onSuccess { rooms ->
+                val activeChatFriend = (route as? ZagerRoute.Chat)?.friendId
+                val activeChatGroup = (route as? ZagerRoute.GroupChat)?.groupId
+                val preferred = rooms.firstOrNull {
+                    (activeChatGroup != null && it.groupId == activeChatGroup) ||
+                        (activeChatFriend != null && it.friendId == activeChatFriend)
+                } ?: rooms.firstOrNull()
+                if (preferred != null) com.zager.app.util.ListenTogetherService.onDiscoveredRoom(preferred)
+            }
+    }
+
+    LaunchedEffect(route, authToken, currentUser?.id) {
+        val tk = authToken ?: return@LaunchedEffect
+        val me = currentUser ?: return@LaunchedEffect
+        val chatFriendId = (route as? ZagerRoute.Chat)?.friendId
+        val chatGroupId = (route as? ZagerRoute.GroupChat)?.groupId
+        if (chatFriendId == null && chatGroupId == null) return@LaunchedEffect
+        val expectedKey = if (chatGroupId != null) "g:$chatGroupId" else "dm:${listOf(me.id, chatFriendId!!).sorted().joinToString(":")}"
+        if (listenTogetherState?.roomKey == expectedKey) return@LaunchedEffect
+        api.getActiveListenRoom(ZagerPreferences.DEFAULT_SERVER_URL, tk, chatFriendId, chatGroupId)
+            .onSuccess { room ->
+                if (room != null) com.zager.app.util.ListenTogetherService.onDiscoveredRoom(room)
+            }
+    }
     var incomingCall by remember { mutableStateOf<IncomingCallOffer?>(null) }
     var callConnected by remember { mutableStateOf(false) }
     val remoteSignals = remember { MutableSharedFlow<Pair<String, String>>(replay = 64, extraBufferCapacity = 64) }
@@ -208,20 +441,154 @@ private fun ZagerOnlineApp(
 
     LaunchedEffect(route) {
         ZagerApp.activeChatFriendId = (route as? ZagerRoute.Chat)?.friendId
+        ZagerApp.activeGroupId = (route as? ZagerRoute.GroupChat)?.groupId
+    }
+
+    val pendingIncomingCall by ZagerApp.pendingIncomingCall.collectAsState()
+    val pendingAutoAnswerCallId by ZagerApp.pendingAutoAnswerCallId.collectAsState()
+    val pendingIncomingCallDismiss by ZagerApp.pendingIncomingCallDismiss.collectAsState()
+
+    LaunchedEffect(pendingIncomingCall, pendingAutoAnswerCallId, authToken) {
+        val offer = pendingIncomingCall ?: return@LaunchedEffect
+        val tok = authToken ?: return@LaunchedEffect
+        ZagerApp.pendingIncomingCall.value = null
+        if (pendingAutoAnswerCallId == offer.callId) {
+            ZagerApp.pendingAutoAnswerCallId.value = null
+            CallAudioHelper.stopAll()
+            NotificationHelper.cancelIncomingCallNotification(context, offer.callId)
+            incomingCall = null
+            remoteSignals.resetReplayCache()
+            callConnected = true
+            api.ensureWebSocketConnected(ZagerPreferences.DEFAULT_SERVER_URL, tok)
+            scope.launch {
+                repeat(15) {
+                    if (api.wsConnected.value) return@repeat
+                    delay(200L)
+                }
+                api.sendWsPayload(
+                    JSONObject().apply {
+                        put("type", "call_accept")
+                        put("toUserId", offer.fromUserId)
+                        put("callId", offer.callId)
+                    }
+                )
+            }
+            route = ZagerRoute.Call(
+                peerId = offer.fromUserId,
+                peerName = offer.fromDisplayName,
+                callId = offer.callId,
+                isVideo = offer.isVideo,
+                isCaller = false,
+                startedAt = System.currentTimeMillis()
+            )
+        } else {
+            incomingCall = offer
+        }
+    }
+
+    LaunchedEffect(pendingIncomingCallDismiss) {
+        val dismissId = pendingIncomingCallDismiss ?: return@LaunchedEffect
+        ZagerApp.pendingIncomingCallDismiss.value = null
+        CallAudioHelper.stopAll()
+        NotificationHelper.cancelIncomingCallNotification(context, dismissId)
+        if (incomingCall?.callId == dismissId) incomingCall = null
+        val activeCall = route as? ZagerRoute.Call
+        if (activeCall != null && activeCall.callId == dismissId) {
+            callConnected = false
+            route = ZagerRoute.Chat(activeCall.peerId)
+        }
+    }
+
+    LaunchedEffect(incomingCall) {
+        val offerNow = incomingCall
+        if (offerNow != null) {
+            if (!NotificationHelper.isCallNotificationActive(context, offerNow.callId)) {
+                CallAudioHelper.startIncomingRing(context)
+            }
+        } else {
+            val activeCall = route as? ZagerRoute.Call
+            if (activeCall == null || !activeCall.isCaller || callConnected) {
+                CallAudioHelper.stopAll()
+            }
+        }
+    }
+
+    LaunchedEffect(route, callConnected) {
+        val activeCall = route as? ZagerRoute.Call
+        if (activeCall != null && activeCall.isCaller && !callConnected) {
+            CallAudioHelper.startOutgoingRingback()
+        } else if (incomingCall == null) {
+            CallAudioHelper.stopAll()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { CallAudioHelper.stopAll() }
     }
 
     fun refreshFriendsList() {
         val tok = authToken ?: return
         scope.launch {
             api.getFriends(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { loaded ->
+                loaded.forEach { prefs.saveFriendAvatarFileId(it.id, it.avatarFileId) }
                 val openPeer = (route as? ZagerRoute.Chat)?.friendId
                 friends = if (openPeer != null) {
                     loaded.map { if (it.id == openPeer) it.copy(unreadCount = 0) else it }
                 } else {
                     loaded
                 }
+                currentUser?.id?.let { uid ->
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        ZagerApp.localDb.saveFriends(uid, loaded)
+                    }
+                }
             }
             api.getGroups(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { groups = it }
+            api.getNotes(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { notes = it }
+            api.getStories(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { stories = it }
+            api.getStickers(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { stickers = it }
+            api.getFolders(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { folders = it }
+            api.getScheduledMessages(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { scheduledMessages = it }
+            api.getNotifications(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { (items, unread) ->
+                notifications = items
+                unreadNotifCount = unread
+            }
+            api.getFriendRequests(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { (inc, out) ->
+                incomingFriendRequests = inc
+                outgoingFriendRequests = out
+            }
+        }
+    }
+
+    fun refreshNotificationsAndRequests() {
+        val tok = authToken ?: return
+        scope.launch {
+            api.getNotifications(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { (items, unread) ->
+                notifications = items
+                unreadNotifCount = unread
+            }
+            api.getFriendRequests(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { (inc, out) ->
+                incomingFriendRequests = inc
+                outgoingFriendRequests = out
+            }
+        }
+    }
+
+    fun performUnfriend(friendId: String, navigateBackToFriends: Boolean = false) {
+        val tok = authToken ?: return
+        scope.launch {
+            api.unfriend(ZagerPreferences.DEFAULT_SERVER_URL, tok, friendId)
+                .onSuccess {
+                    friends = friends.filterNot { it.id == friendId }
+                    if (activeProfileWall?.userId == friendId) {
+                        activeProfileWall = activeProfileWall?.copy(isFriend = false)
+                    }
+                    Toast.makeText(context, "Đã hủy kết bạn", Toast.LENGTH_SHORT).show()
+                    if (navigateBackToFriends) route = ZagerRoute.Friends
+                }
+                .onFailure {
+                    Toast.makeText(context, it.message ?: "Không thể hủy kết bạn", Toast.LENGTH_SHORT).show()
+                }
         }
     }
 
@@ -232,11 +599,51 @@ private fun ZagerOnlineApp(
 
     var groupParentRoute by remember { mutableStateOf<ZagerRoute>(ZagerRoute.Friends) }
 
+    fun openUserProfile(targetUserId: String, fromRoute: ZagerRoute) {
+        val tok = authToken ?: return
+        profileParentRoute = fromRoute
+        route = ZagerRoute.Profile(targetUserId)
+        activeProfileWall = null
+        profileLoading = true
+        scope.launch {
+            api.getUserProfile(ZagerPreferences.DEFAULT_SERVER_URL, tok, targetUserId)
+                .onSuccess { activeProfileWall = it }
+                .onFailure { Toast.makeText(context, it.message ?: "Không tải được trang cá nhân", Toast.LENGTH_SHORT).show() }
+            profileLoading = false
+        }
+    }
+
+    fun openWithLockCheck(chatKey: String, label: String, action: () -> Unit) {
+        if (chatKey in lockedChatKeys && prefs.getChatLockPin().isNotBlank()) {
+            pendingUnlockTarget = label to action
+        } else {
+            action()
+        }
+    }
+
+    fun toggleChatLock(chatKey: String) {
+        if (chatKey !in lockedChatKeys && prefs.getChatLockPin().isBlank()) {
+            settingNewChatPinFor = chatKey
+        } else if (chatKey in lockedChatKeys && prefs.getChatLockPin().isNotBlank()) {
+            pendingUnlockTarget = "gỡ khóa đoạn chat" to {
+                prefs.toggleChatLocked(chatKey)
+                lockedChatKeys = prefs.getLockedChatKeys()
+                Toast.makeText(context, "Đã mở khóa đoạn chat", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            val nowLocked = prefs.toggleChatLocked(chatKey)
+            lockedChatKeys = prefs.getLockedChatKeys()
+            Toast.makeText(context, if (nowLocked) "Đã khóa đoạn chat" else "Đã mở khóa đoạn chat", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     fun openGroupChat(group: GroupInfo, fromRoute: ZagerRoute) {
         val tok = authToken ?: return
         groupParentRoute = fromRoute
         route = ZagerRoute.GroupChat(group.id)
         groupMessages = emptyList()
+        groupPolls = emptyList()
+        groupReadReceipts = emptyList()
         scope.launch {
             api.getGroupMessages(ZagerPreferences.DEFAULT_SERVER_URL, tok, group.id).onSuccess { loaded ->
                 val names = group.members.associate { it.id to it.displayName }
@@ -244,6 +651,8 @@ private fun ZagerOnlineApp(
                     if (m.senderName.isNotBlank()) m else m.copy(senderName = names[m.fromUserId] ?: "Thành viên")
                 }
             }
+            api.getGroupPolls(ZagerPreferences.DEFAULT_SERVER_URL, tok, group.id).onSuccess { groupPolls = it }
+            api.markGroupRead(ZagerPreferences.DEFAULT_SERVER_URL, tok, group.id).onSuccess { groupReadReceipts = it }
         }
     }
 
@@ -330,7 +739,8 @@ private fun ZagerOnlineApp(
         scope.launch {
             if (!samePeer) {
                 val cached = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    prefs.loadCachedMessages(userId, friendId)
+                    val sqlCached = ZagerApp.localDb.loadChat(userId, friendId)
+                    if (sqlCached.isNotEmpty()) sqlCached else prefs.loadCachedMessages(userId, friendId)
                 }
                 if (cached.isNotEmpty() && chatMessages.isEmpty()) {
                     chatMessages = cached
@@ -421,6 +831,16 @@ private fun ZagerOnlineApp(
         }
     }
 
+    val pendingOpenGroup by ZagerApp.pendingOpenGroupId.collectAsState()
+    LaunchedEffect(pendingOpenGroup, groups, authToken) {
+        val gid = pendingOpenGroup
+        val target = if (!gid.isNullOrBlank()) groups.firstOrNull { it.id == gid } else null
+        if (target != null && authToken != null) {
+            ZagerApp.pendingOpenGroupId.value = null
+            openGroupChat(target, ZagerRoute.Friends)
+        }
+    }
+
     LaunchedEffect(api) {
         api.events.collect { event ->
             when (event) {
@@ -459,6 +879,40 @@ private fun ZagerOnlineApp(
                     if (friends.none { it.id == event.friend.id }) {
                         friends = listOf(event.friend) + friends
                     }
+                    refreshNotificationsAndRequests()
+                }
+
+                is RealtimeEvent.FriendRemoved -> {
+                    friends = friends.filterNot { it.id == event.friendId }
+                    if (activeProfileWall?.userId == event.friendId) {
+                        activeProfileWall = activeProfileWall?.copy(isFriend = false)
+                    }
+                }
+
+                is RealtimeEvent.FriendRequestReceived -> {
+                    Toast.makeText(context, "${event.fromName} đã gửi lời mời kết bạn", Toast.LENGTH_SHORT).show()
+                    refreshNotificationsAndRequests()
+                }
+
+                is RealtimeEvent.NotificationNew -> {
+                    if (notifications.none { it.id == event.notification.id }) {
+                        notifications = listOf(event.notification) + notifications
+                        if (!event.notification.isRead) unreadNotifCount += 1
+                    }
+                }
+
+                is RealtimeEvent.ListenTogether -> {
+                    if (!com.zager.app.util.ListenTogetherService.isRunning) {
+                        val openFriendId = (route as? ZagerRoute.Chat)?.friendId
+                        val openGroupId = (route as? ZagerRoute.GroupChat)?.groupId
+                        com.zager.app.util.ListenTogetherService.handleWsEvent(
+                            context = context,
+                            event = event,
+                            openFriendId = openFriendId,
+                            openGroupId = openGroupId,
+                            notifyInvite = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
+                        )
+                    }
                 }
 
                 is RealtimeEvent.Presence -> {
@@ -469,6 +923,38 @@ private fun ZagerOnlineApp(
 
                 is RealtimeEvent.Typing -> {
                     typingUsers = if (event.isTyping) typingUsers + event.userId else typingUsers - event.userId
+                    typingModes = if (event.isTyping) typingModes + (event.userId to event.mode) else typingModes - event.userId
+                }
+
+                is RealtimeEvent.PostActivity -> {
+                    Toast.makeText(context, "${event.fromName} ${event.preview}", Toast.LENGTH_SHORT).show()
+                    if (!ZagerApp.isAppInForeground && settings.notificationsEnabled) {
+                        NotificationHelper.showActivityNotification(
+                            context = context,
+                            title = event.fromName,
+                            body = event.preview,
+                            friendId = "post_${event.postId}",
+                            avatarFileId = event.fromAvatarFileId
+                        )
+                    }
+                    val tokNow = authToken
+                    if (tokNow != null && route is ZagerRoute.Feed) {
+                        scope.launch { api.getFeed(ZagerPreferences.DEFAULT_SERVER_URL, tokNow).onSuccess { feedPosts = it } }
+                    }
+                }
+
+                is RealtimeEvent.StoryUpdated -> {
+                    val tokNow = authToken
+                    if (tokNow != null) {
+                        scope.launch { api.getStories(ZagerPreferences.DEFAULT_SERVER_URL, tokNow).onSuccess { stories = it } }
+                    }
+                }
+
+                is RealtimeEvent.FeedUpdated -> {
+                    val tokNow = authToken
+                    if (tokNow != null && route is ZagerRoute.Feed) {
+                        scope.launch { api.getFeed(ZagerPreferences.DEFAULT_SERVER_URL, tokNow).onSuccess { feedPosts = it } }
+                    }
                 }
 
                 is RealtimeEvent.MessageStatus -> {
@@ -593,16 +1079,43 @@ private fun ZagerOnlineApp(
 
                 RealtimeEvent.GroupsChanged -> refreshGroupsList()
 
+                is RealtimeEvent.NoteUpdated -> {
+                    val tokNow = authToken
+                    if (tokNow != null) {
+                        scope.launch { api.getNotes(ZagerPreferences.DEFAULT_SERVER_URL, tokNow).onSuccess { notes = it } }
+                    }
+                }
+
+                is RealtimeEvent.GroupPollUpdated -> {
+                    val active = route as? ZagerRoute.GroupChat
+                    val tokNow = authToken
+                    if (active?.groupId == event.groupId && tokNow != null) {
+                        scope.launch { api.getGroupPolls(ZagerPreferences.DEFAULT_SERVER_URL, tokNow, event.groupId).onSuccess { groupPolls = it } }
+                    }
+                }
+
+                is RealtimeEvent.GroupReadUpdated -> {
+                    val active = route as? ZagerRoute.GroupChat
+                    val tokNow = authToken
+                    if (active?.groupId == event.groupId && tokNow != null) {
+                        scope.launch { api.markGroupRead(ZagerPreferences.DEFAULT_SERVER_URL, tokNow, event.groupId).onSuccess { groupReadReceipts = it } }
+                    }
+                }
+
                 is RealtimeEvent.CallInvite -> {
                     incomingCall = event.offer
                 }
 
                 is RealtimeEvent.CallAccept -> {
+                    CallAudioHelper.stopAll()
+                    NotificationHelper.cancelIncomingCallNotification(context, event.callId)
                     val activeCall = route as? ZagerRoute.Call
                     if (activeCall != null && activeCall.callId == event.callId) callConnected = true
                 }
 
                 is RealtimeEvent.CallReject -> {
+                    CallAudioHelper.stopAll()
+                    NotificationHelper.cancelIncomingCallNotification(context, event.callId)
                     val activeCall = route as? ZagerRoute.Call
                     if (activeCall != null && activeCall.callId == event.callId) {
                         scope.launch { api.saveCallHistory(ZagerPreferences.DEFAULT_SERVER_URL, authToken.orEmpty(), activeCall.callId, activeCall.peerId, activeCall.isVideo, if (activeCall.isCaller) "OUTGOING" else "INCOMING", "REJECTED", 0, activeCall.startedAt) }
@@ -613,6 +1126,8 @@ private fun ZagerOnlineApp(
                 }
 
                 is RealtimeEvent.CallEnd -> {
+                    CallAudioHelper.stopAll()
+                    NotificationHelper.cancelIncomingCallNotification(context, event.callId)
                     val activeCall = route as? ZagerRoute.Call
                     if (activeCall != null && activeCall.callId == event.callId) {
                         scope.launch { api.saveCallHistory(ZagerPreferences.DEFAULT_SERVER_URL, authToken.orEmpty(), activeCall.callId, activeCall.peerId, activeCall.isVideo, if (activeCall.isCaller) "OUTGOING" else "INCOMING", "COMPLETED", ((System.currentTimeMillis() - activeCall.startedAt) / 1000).coerceAtLeast(0), activeCall.startedAt) }
@@ -627,11 +1142,11 @@ private fun ZagerOnlineApp(
 
                 is RealtimeEvent.P2PFileOffer -> {
                     incomingP2POffer = event.offer
-                    if (settings.notificationsEnabled) {
-                        NotificationHelper.showMessageNotification(
+                    if (settings.notificationsEnabled && !ZagerApp.isAppInForeground) {
+                        NotificationHelper.showActivityNotification(
                             context = context,
                             title = event.offer.fromDisplayName,
-                            messagePreview = "Muốn gửi tệp P2P: ${event.offer.fileName}",
+                            body = "Muốn gửi tệp P2P: ${event.offer.fileName}",
                             friendId = event.offer.fromUserId
                         )
                     }
@@ -668,6 +1183,12 @@ private fun ZagerOnlineApp(
                     activeBroadcast = event.broadcast
                     context.getSharedPreferences("zager_server_cfg", android.content.Context.MODE_PRIVATE)
                         .edit().putString("last_bc_id", event.broadcast.id).apply()
+                }
+
+                is RealtimeEvent.SystemBroadcastCleared -> {
+                    activeBroadcast = null
+                    context.getSharedPreferences("zager_server_cfg", android.content.Context.MODE_PRIVATE)
+                        .edit().remove("last_bc_id").apply()
                 }
             }
         }
@@ -723,11 +1244,38 @@ private fun ZagerOnlineApp(
 
         val user = currentUser
         val token = authToken
-        if (user != null && token != null && pinLocked && prefs.isAppLockEnabled()) {
-            AppLockScreen { candidate ->
-                if (prefs.verifyAppPin(candidate)) pinLocked = false
-                else Toast.makeText(context, "Mã PIN không đúng", Toast.LENGTH_SHORT).show()
+        LaunchedEffect(route) {
+            MainActivity.isInCallRoute = route is ZagerRoute.Call
+        }
+        LaunchedEffect(user?.id) {
+            val uid = user?.id ?: return@LaunchedEffect
+            if (friends.isEmpty()) {
+                val cachedFriends = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    ZagerApp.localDb.loadFriends(uid)
+                }
+                if (cachedFriends.isNotEmpty() && friends.isEmpty()) {
+                    friends = cachedFriends
+                }
             }
+        }
+        LaunchedEffect(chatMessages, route) {
+            val uid = user?.id ?: return@LaunchedEffect
+            val peerId = (route as? ZagerRoute.Chat)?.friendId ?: return@LaunchedEffect
+            if (chatMessages.isNotEmpty()) {
+                val snapshot = chatMessages
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    ZagerApp.localDb.saveChat(uid, peerId, snapshot)
+                }
+            }
+        }
+        if (user != null && token != null && pinLocked && prefs.isAppLockEnabled()) {
+            AppLockScreen(
+                onUnlock = { candidate ->
+                    if (prefs.verifyAppPin(candidate)) pinLocked = false
+                    else Toast.makeText(context, "Mã PIN không đúng", Toast.LENGTH_SHORT).show()
+                },
+                onBiometricUnlock = { pinLocked = false }
+            )
             return@ZagerTheme
         }
         if (user == null || token == null) {
@@ -882,14 +1430,16 @@ private fun ZagerOnlineApp(
                     is ZagerRoute.Chat -> "chat_${r.friendId}"
                     is ZagerRoute.GroupChat -> "group_${r.groupId}"
                     is ZagerRoute.Call -> "call_${r.callId}"
+                    is ZagerRoute.Profile -> "profile_${r.userId}"
                     else -> r::class.java.name
                 }
             },
             transitionSpec = {
                 fun depth(r: ZagerRoute): Int = when (r) {
                     is ZagerRoute.Friends -> 0
+                    is ZagerRoute.Feed -> 1
                     is ZagerRoute.Groups, is ZagerRoute.Reminders, is ZagerRoute.Settings, is ZagerRoute.CallHistory -> 1
-                    is ZagerRoute.Chat, is ZagerRoute.GroupChat -> 2
+                    is ZagerRoute.Chat, is ZagerRoute.GroupChat, is ZagerRoute.Profile -> 2
                     is ZagerRoute.Call -> 3
                 }
                 val forward = depth(targetState) >= depth(initialState)
@@ -911,13 +1461,16 @@ private fun ZagerOnlineApp(
                     typingUsers = typingUsers,
                     resolveFileUrl = { fileId -> api.fileUrl(ZagerPreferences.DEFAULT_SERVER_URL, fileId, token) },
                     wsConnected = wsConnected,
-                    pendingReminderCount = reminders.count { !it.isDone },
                     onRefresh = {
                         api.ensureWebSocketConnected(ZagerPreferences.DEFAULT_SERVER_URL, token)
                         refreshFriendsList()
                     },
-                    onSelectFriend = { friend -> openChat(friend.id) },
-                    onSelectGroup = { group -> openGroupChat(group, ZagerRoute.Friends) },
+                    onSelectFriend = { friend ->
+                        openWithLockCheck("dm:${friend.id}", friend.displayName) { openChat(friend.id) }
+                    },
+                    onSelectGroup = { group ->
+                        openWithLockCheck("group:${group.id}", group.name) { openGroupChat(group, ZagerRoute.Friends) }
+                    },
                     onClearDmMessages = { friend -> clearDmMessages(friend) },
                     onTogglePinFriend = { friend -> toggleFriendPref(friend, pinned = !friend.pinned) },
                     onToggleMuteFriend = { friend -> toggleFriendPref(friend, muted = !friend.muted) },
@@ -929,10 +1482,18 @@ private fun ZagerOnlineApp(
                     onSearchUsers = { q -> api.searchUsers(ZagerPreferences.DEFAULT_SERVER_URL, token, q) },
                     onAddFriendByUsername = { uname ->
                         val res = api.addFriend(ZagerPreferences.DEFAULT_SERVER_URL, token, uname)
-                        res.onSuccess { refreshFriendsList() }
+                        res.onSuccess { r ->
+                            if (r.status == "FRIENDS") refreshFriendsList()
+                            else refreshNotificationsAndRequests()
+                        }
                         res
                     },
-                    onOpenReminders = { route = ZagerRoute.Reminders },
+                    unreadNotifCount = unreadNotifCount,
+                    onUnfriend = { friend -> performUnfriend(friend.id) },
+                    onOpenReminders = {
+                        refreshNotificationsAndRequests()
+                        route = ZagerRoute.Reminders
+                    },
                     onOpenSettings = {
                         route = ZagerRoute.Settings
                         scope.launch { api.getPrivacy(ZagerPreferences.DEFAULT_SERVER_URL, token).onSuccess { privacySettings = it } }
@@ -944,7 +1505,111 @@ private fun ZagerOnlineApp(
                         scope.launch { api.getCallHistory(ZagerPreferences.DEFAULT_SERVER_URL, token).onSuccess { callHistory = it } }
                     },
                     pendingAddUsername = pendingAddUsername,
-                    onConsumeScannedUsername = { ZagerApp.pendingAddUsername.value = null }
+                    onConsumeScannedUsername = { ZagerApp.pendingAddUsername.value = null },
+                    notes = notes,
+                    stories = stories,
+                    typingModes = typingModes,
+                    onUpdateMyNote = { noteText, musicTitle, musicArtist, previewUrl, artworkUrl ->
+                        scope.launch {
+                            api.setNote(ZagerPreferences.DEFAULT_SERVER_URL, token, noteText, musicTitle, musicArtist, previewUrl, artworkUrl)
+                                .onSuccess { api.getNotes(ZagerPreferences.DEFAULT_SERVER_URL, token).onSuccess { notes = it } }
+                                .onFailure { Toast.makeText(context, it.message ?: "Không cập nhật được ghi chú", Toast.LENGTH_SHORT).show() }
+                        }
+                    },
+                    onSearchMusic = { q -> api.searchMusic(ZagerPreferences.DEFAULT_SERVER_URL, token, q) },
+                    onReplyToNote = { friendId, noteText, replyText ->
+                        scope.launch {
+                            val content = "💭 Trả lời ghi chú: \"$noteText\"\n$replyText"
+                            api.sendMessage(
+                                baseUrl = ZagerPreferences.DEFAULT_SERVER_URL,
+                                token = token,
+                                toUserId = friendId,
+                                type = MessageType.TEXT,
+                                content = content
+                            ).onSuccess {
+                                Toast.makeText(context, "Đã gửi trả lời ghi chú!", Toast.LENGTH_SHORT).show()
+                                refreshFriendsList()
+                            }.onFailure {
+                                Toast.makeText(context, it.message ?: "Không gửi được trả lời", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    onReactToNote = { ownerId, emoji ->
+                        scope.launch {
+                            api.reactToNote(ZagerPreferences.DEFAULT_SERVER_URL, token, ownerId, emoji)
+                                .onSuccess { (myR, list) ->
+                                    notes = notes.map { n ->
+                                        if (n.userId == ownerId) n.copy(myReaction = myR, reactions = if (ownerId == user.id) list else n.reactions) else n
+                                    }
+                                    Toast.makeText(
+                                        context,
+                                        if (myR != null) "Đã thả $myR" else "Đã gỡ cảm xúc",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                                .onFailure { Toast.makeText(context, it.message ?: "Không thể thả cảm xúc", Toast.LENGTH_SHORT).show() }
+                        }
+                    },
+                    onAddStoryClick = {
+                        storyPicker.launch(arrayOf("image/*", "video/*"))
+                    },
+                    onStoryViewed = { storyId ->
+                        scope.launch {
+                            api.markStoryViewed(ZagerPreferences.DEFAULT_SERVER_URL, token, storyId).onSuccess { cnt ->
+                                stories = stories.map { if (it.id == storyId) it.copy(viewedByMe = true, viewCount = cnt) else it }
+                            }
+                        }
+                    },
+                    onReactToStory = { storyId, emoji ->
+                        scope.launch {
+                            api.reactToStory(ZagerPreferences.DEFAULT_SERVER_URL, token, storyId, emoji)
+                                .onSuccess { (myR, list) ->
+                                    stories = stories.map { st ->
+                                        if (st.id == storyId) st.copy(myReaction = myR, reactions = if (st.userId == user.id) list else st.reactions) else st
+                                    }
+                                    Toast.makeText(
+                                        context,
+                                        if (myR != null) "Đã thả $myR" else "Đã gỡ cảm xúc",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                                .onFailure { Toast.makeText(context, it.message ?: "Không thể thả cảm xúc", Toast.LENGTH_SHORT).show() }
+                        }
+                    },
+                    onDeleteStory = { storyId ->
+                        scope.launch {
+                            api.deleteStory(ZagerPreferences.DEFAULT_SERVER_URL, token, storyId).onSuccess {
+                                stories = stories.filterNot { it.id == storyId }
+                                Toast.makeText(context, "Đã xóa Story", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    onOpenFeed = {
+                        route = ZagerRoute.Feed
+                        feedLoading = true
+                        scope.launch {
+                            api.getFeed(ZagerPreferences.DEFAULT_SERVER_URL, token).onSuccess { feedPosts = it }
+                            feedLoading = false
+                        }
+                    },
+                    folders = folders,
+                    onCreateFolder = { name, targets ->
+                        scope.launch {
+                            api.saveFolder(ZagerPreferences.DEFAULT_SERVER_URL, token, name, targets)
+                                .onSuccess { api.getFolders(ZagerPreferences.DEFAULT_SERVER_URL, token).onSuccess { folders = it } }
+                                .onFailure { Toast.makeText(context, it.message ?: "Không tạo được thư mục", Toast.LENGTH_SHORT).show() }
+                        }
+                    },
+                    onDeleteFolder = { id ->
+                        scope.launch {
+                            api.deleteFolder(ZagerPreferences.DEFAULT_SERVER_URL, token, id)
+                                .onSuccess { folders = folders.filterNot { it.id == id } }
+                        }
+                    },
+                    lockedChatKeys = lockedChatKeys,
+                    onToggleLockChat = { key -> toggleChatLock(key) },
+                    onOpenMyProfile = { openUserProfile(user.id, ZagerRoute.Friends) },
+                    onOpenUserProfile = { uid -> openUserProfile(uid, ZagerRoute.Friends) }
                 )
             }
 
@@ -1019,39 +1684,49 @@ private fun ZagerOnlineApp(
                             }
                         },
                         onSendMedia = { type, uri ->
-                            scope.launch {
-                                uploadProgress = 0.01f
-                                transferStatusText = "Đang tải lên..."
-                                val uploaded = api.uploadFileChunked(
-                                    context = context,
-                                    baseUrl = ZagerPreferences.DEFAULT_SERVER_URL,
-                                    token = token,
-                                    uri = uri,
-                                    onProgress = { p ->
-                                        uploadProgress = p
-                                        transferStatusText = "Đang tải lên (${(p * 100).toInt()}%)..."
-                                    }
-                                )
-                                uploadProgress = null
-                                transferStatusText = null
-                                uploaded.onSuccess { fileRes ->
-                                    api.sendGroupMessage(
+                            val doGroupUpload: (Uri) -> Unit = { finalUri ->
+                                scope.launch {
+                                    uploadProgress = 0.01f
+                                    transferStatusText = "Đang tải lên..."
+                                    val uploaded = api.uploadFileChunked(
+                                        context = context,
                                         baseUrl = ZagerPreferences.DEFAULT_SERVER_URL,
                                         token = token,
-                                        groupId = group.id,
-                                        content = fileRes.fileName,
-                                        type = type,
-                                        fileId = fileRes.fileId,
-                                        fileName = fileRes.fileName,
-                                        fileSizeBytes = fileRes.sizeBytes,
-                                        mimeType = fileRes.mimeType
-                                    ).onSuccess { sent ->
-                                        if (groupMessages.none { it.id == sent.id }) {
-                                            groupMessages = groupMessages + sent
+                                        uri = finalUri,
+                                        onProgress = { p ->
+                                            uploadProgress = p
+                                            transferStatusText = "Đang tải lên (${(p * 100).toInt()}%)..."
                                         }
-                                        refreshGroupsList()
-                                    }.onFailure { Toast.makeText(context, it.message ?: "Không thể gửi tệp nhóm", Toast.LENGTH_SHORT).show() }
-                                }.onFailure { Toast.makeText(context, it.message ?: "Không thể tải tệp lên", Toast.LENGTH_SHORT).show() }
+                                    )
+                                    uploadProgress = null
+                                    transferStatusText = null
+                                    uploaded.onSuccess { fileRes ->
+                                        api.sendGroupMessage(
+                                            baseUrl = ZagerPreferences.DEFAULT_SERVER_URL,
+                                            token = token,
+                                            groupId = group.id,
+                                            content = fileRes.fileName,
+                                            type = type,
+                                            fileId = fileRes.fileId,
+                                            fileName = fileRes.fileName,
+                                            fileSizeBytes = fileRes.sizeBytes,
+                                            mimeType = fileRes.mimeType
+                                        ).onSuccess { sent ->
+                                            if (groupMessages.none { it.id == sent.id }) {
+                                                groupMessages = groupMessages + sent
+                                            }
+                                            refreshGroupsList()
+                                        }.onFailure { Toast.makeText(context, it.message ?: "Không thể gửi tệp nhóm", Toast.LENGTH_SHORT).show() }
+                                    }.onFailure { Toast.makeText(context, it.message ?: "Không thể tải tệp lên", Toast.LENGTH_SHORT).show() }
+                                }
+                            }
+                            when (type) {
+                                MessageType.IMAGE -> pendingImageEdit = uri to doGroupUpload
+                                MessageType.VIDEO -> pendingVideoEdit = uri to { editedUri, bakedThumb, _ ->
+                                    bakedThumb?.delete()
+                                    doGroupUpload(editedUri)
+                                }
+                                else -> doGroupUpload(uri)
                             }
                         },
                         onMessageAction = { message, action, value ->
@@ -1096,18 +1771,19 @@ private fun ZagerOnlineApp(
                         },
                         onRenameGroup = { newName -> renameGroupNow(group, newName) },
                         onChangeGroupAvatar = { uri ->
-                            scope.launch {
-                                val compressed = runCatching { FileUtils.compressImageForSending(context, uri) }.getOrDefault(uri)
-                                api.uploadFileChunked(context, ZagerPreferences.DEFAULT_SERVER_URL, token, compressed) { }
-                                    .onSuccess { uploaded ->
-                                        api.updateGroupSettings(ZagerPreferences.DEFAULT_SERVER_URL, token, group.id, avatarFileId = uploaded.fileId, updateAvatar = true)
-                                            .onSuccess { updated ->
-                                                groups = groups.map { if (it.id == updated.id) updated else it }
-                                                Toast.makeText(context, "Đã cập nhật ảnh nhóm", Toast.LENGTH_SHORT).show()
-                                            }
-                                            .onFailure { Toast.makeText(context, it.message ?: "Không đổi được ảnh nhóm", Toast.LENGTH_SHORT).show() }
-                                    }
-                                    .onFailure { Toast.makeText(context, it.message ?: "Không tải ảnh lên được", Toast.LENGTH_SHORT).show() }
+                            pendingCropEdit = Triple(uri, com.zager.app.ui.screens.CropMode.AVATAR) { croppedUri ->
+                                scope.launch {
+                                    api.uploadFileChunked(context, ZagerPreferences.DEFAULT_SERVER_URL, token, croppedUri) { }
+                                        .onSuccess { uploaded ->
+                                            api.updateGroupSettings(ZagerPreferences.DEFAULT_SERVER_URL, token, group.id, avatarFileId = uploaded.fileId, updateAvatar = true)
+                                                .onSuccess { updated ->
+                                                    groups = groups.map { if (it.id == updated.id) updated else it }
+                                                    Toast.makeText(context, "Đã cập nhật ảnh nhóm", Toast.LENGTH_SHORT).show()
+                                                }
+                                                .onFailure { Toast.makeText(context, it.message ?: "Không đổi được ảnh nhóm", Toast.LENGTH_SHORT).show() }
+                                        }
+                                        .onFailure { Toast.makeText(context, it.message ?: "Không tải ảnh lên được", Toast.LENGTH_SHORT).show() }
+                                }
                             }
                         },
                         onRemoveGroupAvatar = {
@@ -1139,7 +1815,104 @@ private fun ZagerOnlineApp(
                         },
                         onClearMessages = { clearGroupMessages(group) },
                         onLeaveGroup = { leaveGroupNow(group) },
-                        onGalleryOpen = { url -> FileUtils.openExternalUrl(context, url) }
+                        onGalleryOpen = { url -> FileUtils.openExternalUrl(context, url) },
+                        allGroups = groups,
+                        stickers = stickers,
+                        scheduledMessages = scheduledMessages,
+                        polls = groupPolls,
+                        readReceipts = groupReadReceipts,
+                        onForwardMessage = { msg, targets ->
+                            scope.launch {
+                                api.forwardMessage(
+                                    ZagerPreferences.DEFAULT_SERVER_URL, token, targets,
+                                    msg.type, msg.content, msg.fileId, msg.fileName, msg.fileSizeBytes, msg.mimeType
+                                ).onSuccess { cnt ->
+                                    Toast.makeText(context, "Đã chuyển tiếp tới $cnt cuộc trò chuyện", Toast.LENGTH_SHORT).show()
+                                    refreshFriendsList()
+                                }.onFailure { Toast.makeText(context, it.message ?: "Không thể chuyển tiếp", Toast.LENGTH_SHORT).show() }
+                            }
+                        },
+                        onSendSticker = { stk ->
+                            scope.launch {
+                                api.sendGroupMessage(
+                                    ZagerPreferences.DEFAULT_SERVER_URL, token, group.id,
+                                    type = MessageType.IMAGE, content = "[Sticker] ${stk.label}",
+                                    fileId = stk.fileId, fileName = "sticker.png", fileSizeBytes = 0L, mimeType = "image/png"
+                                ).onSuccess { sent ->
+                                    if (groupMessages.none { it.id == sent.id }) groupMessages = groupMessages + sent
+                                }.onFailure { Toast.makeText(context, it.message ?: "Không gửi được sticker", Toast.LENGTH_SHORT).show() }
+                            }
+                        },
+                        onAddSticker = { uri ->
+                            scope.launch {
+                                api.uploadFileChunked(context, ZagerPreferences.DEFAULT_SERVER_URL, token, uri) { }
+                                    .onSuccess { up ->
+                                        api.addSticker(ZagerPreferences.DEFAULT_SERVER_URL, token, up.fileId, "Sticker")
+                                            .onSuccess { api.getStickers(ZagerPreferences.DEFAULT_SERVER_URL, token).onSuccess { stickers = it } }
+                                    }
+                                    .onFailure { Toast.makeText(context, it.message ?: "Không tạo được sticker", Toast.LENGTH_SHORT).show() }
+                            }
+                        },
+                        onDeleteSticker = { stk ->
+                            scope.launch {
+                                api.deleteSticker(ZagerPreferences.DEFAULT_SERVER_URL, token, stk.id)
+                                    .onSuccess { stickers = stickers.filterNot { it.id == stk.id } }
+                            }
+                        },
+                        onScheduleMessage = { content, delayMins ->
+                            scope.launch {
+                                val sendAt = System.currentTimeMillis() + delayMins * 60_000L
+                                api.createScheduledMessage(ZagerPreferences.DEFAULT_SERVER_URL, token, "group", group.id, content, sendAt)
+                                    .onSuccess {
+                                        Toast.makeText(context, "Đã hẹn gửi sau $delayMins phút", Toast.LENGTH_SHORT).show()
+                                        api.getScheduledMessages(ZagerPreferences.DEFAULT_SERVER_URL, token).onSuccess { scheduledMessages = it }
+                                    }
+                                    .onFailure { Toast.makeText(context, it.message ?: "Không hẹn giờ được", Toast.LENGTH_SHORT).show() }
+                            }
+                        },
+                        onCancelScheduled = { id ->
+                            scope.launch {
+                                api.cancelScheduledMessage(ZagerPreferences.DEFAULT_SERVER_URL, token, id)
+                                    .onSuccess { scheduledMessages = scheduledMessages.filterNot { it.id == id } }
+                            }
+                        },
+                        onCreatePoll = { q, opts, multi ->
+                            scope.launch {
+                                api.createGroupPoll(ZagerPreferences.DEFAULT_SERVER_URL, token, group.id, q, opts, multi)
+                                    .onSuccess { groupPolls = it }
+                                    .onFailure { Toast.makeText(context, it.message ?: "Không tạo được bình chọn", Toast.LENGTH_SHORT).show() }
+                            }
+                        },
+                        onVotePoll = { pollId, optIdx ->
+                            scope.launch {
+                                api.voteGroupPoll(ZagerPreferences.DEFAULT_SERVER_URL, token, group.id, pollId, optIdx)
+                                    .onSuccess { groupPolls = it }
+                            }
+                        },
+                        onRefreshPolls = {
+                            scope.launch { api.getGroupPolls(ZagerPreferences.DEFAULT_SERVER_URL, token, group.id).onSuccess { groupPolls = it } }
+                        },
+                        listenTogetherState = listenTogetherState,
+                        listenPositionMs = listenPosMs,
+                        listenDurationMs = listenDurMs,
+                        listenVolume = listenVolume,
+                        onSearchYoutube = { q -> api.searchYoutubeMusic(ZagerPreferences.DEFAULT_SERVER_URL, token, q) },
+                        onSearchMusic = { q -> api.searchMusic(ZagerPreferences.DEFAULT_SERVER_URL, token, q) },
+                        onUploadListenAudio = { uri, title -> uploadListenAudioFile(uri, title) },
+                        onListenVolumeChange = { v -> updateListenVolume(v) },
+                        onListenTogetherAction = { action, track, posMs, extra ->
+                            sendListenAction(null, group.id, action, track, posMs, extra)
+                        },
+                        sleepTimerLabel = listenSleepLabel,
+                        onFetchLyrics = { t -> api.fetchLyrics(ZagerPreferences.DEFAULT_SERVER_URL, token, t.title, t.artist, t.durationSec) },
+                        onLoadPlaylists = { api.getPlaylists(ZagerPreferences.DEFAULT_SERVER_URL, token) },
+                        onCreatePlaylist = { name, tracks -> api.createPlaylist(ZagerPreferences.DEFAULT_SERVER_URL, token, name, tracks) },
+                        onAddToPlaylist = { pid, t -> api.addTrackToPlaylist(ZagerPreferences.DEFAULT_SERVER_URL, token, pid, t) },
+                        onDeletePlaylist = { pid -> api.deletePlaylist(ZagerPreferences.DEFAULT_SERVER_URL, token, pid) },
+                        onUpdatePlaylistTracks = { pid, name, tracks -> api.updatePlaylistTracks(ZagerPreferences.DEFAULT_SERVER_URL, token, pid, name, tracks) },
+                        onLoadPlaylistIntoRoom = { tracks, replace -> com.zager.app.util.ListenTogetherService.sendLoadPlaylist(null, group.id, tracks, replace) },
+                        onSetSleepTimerMinutes = { mins -> com.zager.app.util.ListenTogetherService.setSleepTimerMinutes(mins) },
+                        onSetSleepAfterTrack = { com.zager.app.util.ListenTogetherService.setSleepAfterTrack() }
                     )
                 }
             }
@@ -1153,9 +1926,13 @@ private fun ZagerOnlineApp(
                         currentUserId = user.id,
                         friend = friend,
                         friendIsTyping = friend.id in typingUsers,
+                        friendTypingMode = typingModes[friend.id] ?: "typing",
                         connectionActive = wsConnected,
                         onTypingChanged = { typing ->
-                            api.sendWsPayload(JSONObject().put("type", "typing").put("toUserId", friend.id).put("isTyping", typing))
+                            api.sendWsPayload(JSONObject().put("type", "typing").put("toUserId", friend.id).put("isTyping", typing).put("mode", "typing"))
+                        },
+                        onRecordingChanged = { rec ->
+                            api.sendWsPayload(JSONObject().put("type", "typing").put("toUserId", friend.id).put("isTyping", rec).put("mode", "recording"))
                         },
                         messages = chatMessages,
                         chatFontSize = settings.chatFontSize,
@@ -1183,6 +1960,21 @@ private fun ZagerOnlineApp(
                                         }
                                     }
                                     .onFailure { Toast.makeText(context, it.message ?: "Không lưu được tùy chọn", Toast.LENGTH_SHORT).show() }
+                            }
+                        },
+                        onPickWallpaperImage = { uri ->
+                            pendingCropEdit = Triple(uri, com.zager.app.ui.screens.CropMode.WALLPAPER) { croppedUri ->
+                                scope.launch {
+                                    api.uploadFileChunked(context, ZagerPreferences.DEFAULT_SERVER_URL, token, croppedUri) { }
+                                        .onSuccess { up ->
+                                            val cur = chatPreferencesByFriend[friend.id] ?: com.zager.app.data.ChatPreferences()
+                                            val next = cur.copy(wallpaper = "file:${up.fileId}")
+                                            chatPreferencesByFriend = chatPreferencesByFriend + (friend.id to next)
+                                            api.updateChatPreferences(ZagerPreferences.DEFAULT_SERVER_URL, token, friend.id, next)
+                                            Toast.makeText(context, "Đã cập nhật hình nền chat!", Toast.LENGTH_SHORT).show()
+                                        }
+                                        .onFailure { Toast.makeText(context, it.message ?: "Không tải ảnh nền lên được", Toast.LENGTH_SHORT).show() }
+                                }
                             }
                         },
                         onClearMessages = { clearDmMessages(friend) },
@@ -1257,42 +2049,67 @@ private fun ZagerOnlineApp(
                             }
                         },
                         onSendMedia = { type, uri ->
-                            scope.launch {
-                                uploadProgress = 0.01f
-                                transferStatusText = "Đang tải lên..."
-                                val uploaded = api.uploadFileChunked(
-                                    context = context,
-                                    baseUrl = ZagerPreferences.DEFAULT_SERVER_URL,
-                                    token = token,
-                                    uri = uri,
-                                    onProgress = { p ->
-                                        uploadProgress = p
-                                        transferStatusText = "Đang tải lên (${(p * 100).toInt()}%)..."
-                                    }
-                                )
-                                uploadProgress = null
-                                transferStatusText = null
-                                uploaded.onSuccess { fileRes ->
-                                    api.sendMessage(
+                            val doUpload: (Uri, String?) -> Unit = { finalUri, preThumbFileId ->
+                                scope.launch {
+                                    uploadProgress = 0.01f
+                                    transferStatusText = "Đang tải lên..."
+                                    val thumbId = preThumbFileId ?: if (type == MessageType.VIDEO) {
+                                        val tf = FileUtils.createLocalVideoThumbnailFile(context, finalUri)
+                                        if (tf != null) {
+                                            val tRes = api.uploadFileChunked(context, ZagerPreferences.DEFAULT_SERVER_URL, token, Uri.fromFile(tf)) {}
+                                            tf.delete()
+                                            tRes.getOrNull()?.fileId
+                                        } else null
+                                    } else null
+                                    val uploaded = api.uploadFileChunked(
+                                        context = context,
                                         baseUrl = ZagerPreferences.DEFAULT_SERVER_URL,
                                         token = token,
-                                        toUserId = friend.id,
-                                        type = type,
-                                        content = fileRes.fileName,
-                                        fileId = fileRes.fileId,
-                                        fileName = fileRes.fileName,
-                                        fileSizeBytes = fileRes.sizeBytes,
-                                        mimeType = fileRes.mimeType
-                                    ).onSuccess { msg ->
-                                        if (chatMessages.none { it.id == msg.id }) {
-                                            chatMessages = chatMessages + msg
-                                            prefs.saveCachedMessages(user.id, friend.id, chatMessages)
+                                        uri = finalUri,
+                                        onProgress = { p ->
+                                            uploadProgress = p
+                                            transferStatusText = "Đang tải lên (${(p * 100).toInt()}%)..."
                                         }
-                                        refreshFriendsList()
-                                    }.onFailure { enqueueOfflineMedia(friend.id, type, uri) }
-                                }.onFailure {
-                                    enqueueOfflineMedia(friend.id, type, uri)
+                                    )
+                                    uploadProgress = null
+                                    transferStatusText = null
+                                    uploaded.onSuccess { fileRes ->
+                                        api.sendMessage(
+                                            baseUrl = ZagerPreferences.DEFAULT_SERVER_URL,
+                                            token = token,
+                                            toUserId = friend.id,
+                                            type = type,
+                                            content = fileRes.fileName,
+                                            fileId = fileRes.fileId,
+                                            thumbFileId = thumbId,
+                                            fileName = fileRes.fileName,
+                                            fileSizeBytes = fileRes.sizeBytes,
+                                            mimeType = fileRes.mimeType
+                                        ).onSuccess { msg ->
+                                            if (chatMessages.none { it.id == msg.id }) {
+                                                chatMessages = chatMessages + msg
+                                                prefs.saveCachedMessages(user.id, friend.id, chatMessages)
+                                            }
+                                            refreshFriendsList()
+                                        }.onFailure { enqueueOfflineMedia(friend.id, type, finalUri) }
+                                    }.onFailure {
+                                        enqueueOfflineMedia(friend.id, type, finalUri)
+                                    }
                                 }
+                            }
+                            when (type) {
+                                MessageType.IMAGE -> pendingImageEdit = uri to { editedUri -> doUpload(editedUri, null) }
+                                MessageType.VIDEO -> pendingVideoEdit = uri to { editedUri, bakedThumb, _ ->
+                                    scope.launch {
+                                        val preThumbId = if (bakedThumb != null) {
+                                            val tr = api.uploadFileChunked(context, ZagerPreferences.DEFAULT_SERVER_URL, token, Uri.fromFile(bakedThumb)) {}
+                                            bakedThumb.delete()
+                                            tr.getOrNull()?.fileId
+                                        } else null
+                                        doUpload(editedUri, preThumbId)
+                                    }
+                                }
+                                else -> doUpload(uri, null)
                             }
                         },
                         onSendP2PFile = { uri ->
@@ -1341,18 +2158,110 @@ private fun ZagerOnlineApp(
                                 isCaller = true,
                                 startedAt = System.currentTimeMillis()
                             )
-                        }
+                        },
+                        allFriends = friends,
+                        allGroups = groups,
+                        stickers = stickers,
+                        scheduledMessages = scheduledMessages,
+                        onForwardMessage = { msg, targets ->
+                            scope.launch {
+                                api.forwardMessage(
+                                    ZagerPreferences.DEFAULT_SERVER_URL, token, targets,
+                                    msg.type, msg.content, msg.fileId, msg.fileName, msg.fileSizeBytes, msg.mimeType
+                                ).onSuccess { cnt ->
+                                    Toast.makeText(context, "Đã chuyển tiếp tới $cnt cuộc trò chuyện", Toast.LENGTH_SHORT).show()
+                                    refreshFriendsList()
+                                }.onFailure { Toast.makeText(context, it.message ?: "Không thể chuyển tiếp", Toast.LENGTH_SHORT).show() }
+                            }
+                        },
+                        onSendSticker = { stk ->
+                            scope.launch {
+                                api.sendMessage(
+                                    ZagerPreferences.DEFAULT_SERVER_URL, token, friend.id,
+                                    type = MessageType.IMAGE, content = "[Sticker] ${stk.label}",
+                                    fileId = stk.fileId, fileName = "sticker.png", fileSizeBytes = 0L, mimeType = "image/png"
+                                ).onSuccess { sent ->
+                                    if (chatMessages.none { it.id == sent.id }) {
+                                        chatMessages = chatMessages + sent
+                                        prefs.saveCachedMessages(user.id, friend.id, chatMessages)
+                                    }
+                                    refreshFriendsList()
+                                }.onFailure { Toast.makeText(context, it.message ?: "Không gửi được sticker", Toast.LENGTH_SHORT).show() }
+                            }
+                        },
+                        onAddSticker = { uri ->
+                            scope.launch {
+                                api.uploadFileChunked(context, ZagerPreferences.DEFAULT_SERVER_URL, token, uri) { }
+                                    .onSuccess { up ->
+                                        api.addSticker(ZagerPreferences.DEFAULT_SERVER_URL, token, up.fileId, "Sticker")
+                                            .onSuccess { api.getStickers(ZagerPreferences.DEFAULT_SERVER_URL, token).onSuccess { stickers = it } }
+                                    }
+                                    .onFailure { Toast.makeText(context, it.message ?: "Không tạo được sticker", Toast.LENGTH_SHORT).show() }
+                            }
+                        },
+                        onDeleteSticker = { stk ->
+                            scope.launch {
+                                api.deleteSticker(ZagerPreferences.DEFAULT_SERVER_URL, token, stk.id)
+                                    .onSuccess { stickers = stickers.filterNot { it.id == stk.id } }
+                            }
+                        },
+                        onScheduleMessage = { content, delayMins ->
+                            scope.launch {
+                                val sendAt = System.currentTimeMillis() + delayMins * 60_000L
+                                api.createScheduledMessage(ZagerPreferences.DEFAULT_SERVER_URL, token, "dm", friend.id, content, sendAt)
+                                    .onSuccess {
+                                        Toast.makeText(context, "Đã hẹn gửi sau $delayMins phút", Toast.LENGTH_SHORT).show()
+                                        api.getScheduledMessages(ZagerPreferences.DEFAULT_SERVER_URL, token).onSuccess { scheduledMessages = it }
+                                    }
+                                    .onFailure { Toast.makeText(context, it.message ?: "Không hẹn giờ được", Toast.LENGTH_SHORT).show() }
+                            }
+                        },
+                        onCancelScheduled = { id ->
+                            scope.launch {
+                                api.cancelScheduledMessage(ZagerPreferences.DEFAULT_SERVER_URL, token, id)
+                                    .onSuccess { scheduledMessages = scheduledMessages.filterNot { it.id == id } }
+                            }
+                        },
+                        onOpenFriendProfile = { openUserProfile(friend.id, ZagerRoute.Chat(friend.id)) },
+                        onUnfriend = { performUnfriend(friend.id, navigateBackToFriends = true) },
+                        listenTogetherState = listenTogetherState,
+                        listenPositionMs = listenPosMs,
+                        listenDurationMs = listenDurMs,
+                        listenVolume = listenVolume,
+                        listenReactions = listenReactions,
+                        onSearchYoutube = { q -> api.searchYoutubeMusic(ZagerPreferences.DEFAULT_SERVER_URL, token, q) },
+                        onSearchMusic = { q -> api.searchMusic(ZagerPreferences.DEFAULT_SERVER_URL, token, q) },
+                        onUploadListenAudio = { uri, title -> uploadListenAudioFile(uri, title) },
+                        onListenVolumeChange = { v -> updateListenVolume(v) },
+                        onListenTogetherAction = { action, track, posMs, extra ->
+                            sendListenAction(friend.id, null, action, track, posMs, extra)
+                        },
+                        sleepTimerLabel = listenSleepLabel,
+                        onFetchLyrics = { t -> api.fetchLyrics(ZagerPreferences.DEFAULT_SERVER_URL, token, t.title, t.artist, t.durationSec) },
+                        onLoadPlaylists = { api.getPlaylists(ZagerPreferences.DEFAULT_SERVER_URL, token) },
+                        onCreatePlaylist = { name, tracks -> api.createPlaylist(ZagerPreferences.DEFAULT_SERVER_URL, token, name, tracks) },
+                        onAddToPlaylist = { pid, t -> api.addTrackToPlaylist(ZagerPreferences.DEFAULT_SERVER_URL, token, pid, t) },
+                        onDeletePlaylist = { pid -> api.deletePlaylist(ZagerPreferences.DEFAULT_SERVER_URL, token, pid) },
+                        onUpdatePlaylistTracks = { pid, name, tracks -> api.updatePlaylistTracks(ZagerPreferences.DEFAULT_SERVER_URL, token, pid, name, tracks) },
+                        onLoadPlaylistIntoRoom = { tracks, replace -> com.zager.app.util.ListenTogetherService.sendLoadPlaylist(friend.id, null, tracks, replace) },
+                        onSetSleepTimerMinutes = { mins -> com.zager.app.util.ListenTogetherService.setSleepTimerMinutes(mins) },
+                        onSetSleepAfterTrack = { com.zager.app.util.ListenTogetherService.setSleepAfterTrack() }
                     )
                 }
             }
 
             is ZagerRoute.Call -> {
+                val peerAvatarUrl = friends.firstOrNull { it.id == activeRoute.peerId }
+                    ?.avatarFileId?.takeIf { it.isNotBlank() }
+                    ?.let { api.fileUrl(ZagerPreferences.DEFAULT_SERVER_URL, it, token) }
                 CallScreen(
                     peerName = activeRoute.peerName,
+                    peerAvatarUrl = peerAvatarUrl,
                     callId = activeRoute.callId,
                     isVideo = activeRoute.isVideo,
                     isCaller = activeRoute.isCaller,
                     callConnected = callConnected,
+                    isInPip = isInPip,
                     remoteSignals = remoteSignals,
                     onSendSignal = { signalJson ->
                         api.sendWsPayload(
@@ -1365,6 +2274,8 @@ private fun ZagerOnlineApp(
                         )
                     },
                     onEndCall = { seconds ->
+                        CallAudioHelper.stopAll()
+                        NotificationHelper.cancelIncomingCallNotification(context, activeRoute.callId)
                         api.sendWsPayload(
                             JSONObject().apply {
                                 put("type", "call_end")
@@ -1392,31 +2303,67 @@ private fun ZagerOnlineApp(
 
             is ZagerRoute.Reminders -> {
                 RemindersScreen(
-                    reminders = reminders,
-                    onBack = { route = ZagerRoute.Friends },
-                    onAddReminder = { title, note, delayMinutes ->
-                        val delayMillis = delayMinutes * 60_000L
-                        val item = ReminderItem(
-                            id = System.currentTimeMillis(),
-                            title = title,
-                            note = note,
-                            triggerTimeMillis = System.currentTimeMillis() + delayMillis,
-                            isDone = false
-                        )
-                        reminders = (reminders + item).sortedBy { it.triggerTimeMillis }
-                        prefs.saveReminders(reminders)
-                        if (settings.notificationsEnabled) {
-                            NotificationHelper.scheduleReminder(context, item.id, item.title, item.note, delayMillis)
+                    notifications = notifications,
+                    incomingRequests = incomingFriendRequests,
+                    outgoingRequests = outgoingFriendRequests,
+                    resolveFileUrl = { fileId -> api.fileUrl(ZagerPreferences.DEFAULT_SERVER_URL, fileId, token) },
+                    onRefreshNotifications = { refreshNotificationsAndRequests() },
+                    onMarkAllNotificationsRead = {
+                        scope.launch {
+                            api.markNotificationsRead(ZagerPreferences.DEFAULT_SERVER_URL, token)
+                            notifications = notifications.map { it.copy(isRead = true) }
+                            unreadNotifCount = 0
                         }
                     },
-                    onToggleDone = { id, done ->
-                        reminders = reminders.map { if (it.id == id) it.copy(isDone = done) else it }
-                        prefs.saveReminders(reminders)
+                    onDeleteNotification = { id ->
+                        scope.launch {
+                            api.deleteNotification(ZagerPreferences.DEFAULT_SERVER_URL, token, id)
+                            notifications = notifications.filterNot { it.id == id }
+                            unreadNotifCount = notifications.count { !it.isRead }
+                        }
                     },
-                    onDeleteReminder = { id ->
-                        reminders = reminders.filterNot { it.id == id }
-                        prefs.saveReminders(reminders)
-                    }
+                    onNotificationClick = { n ->
+                        if (!n.isRead) {
+                            scope.launch {
+                                api.markNotificationsRead(ZagerPreferences.DEFAULT_SERVER_URL, token, listOf(n.id))
+                                notifications = notifications.map { if (it.id == n.id) it.copy(isRead = true) else it }
+                                unreadNotifCount = notifications.count { !it.isRead }
+                            }
+                        }
+                        when (n.type) {
+                            "NEW_POST", "POST_LIKE", "POST_COMMENT" -> route = ZagerRoute.Feed
+                            "NEW_STORY", "NOTE_REACTION", "STORY_REACTION" -> route = ZagerRoute.Friends
+                            "FRIEND_REQUEST", "FRIEND_ACCEPTED" -> openUserProfile(n.actorId, ZagerRoute.Reminders)
+                        }
+                    },
+                    onRespondFriendRequest = { reqId, accept ->
+                        scope.launch {
+                            api.respondFriendRequest(ZagerPreferences.DEFAULT_SERVER_URL, token, reqId, accept)
+                                .onSuccess { addedFriend ->
+                                    incomingFriendRequests = incomingFriendRequests.filterNot { it.id == reqId }
+                                    if (addedFriend != null && friends.none { it.id == addedFriend.id }) {
+                                        friends = listOf(addedFriend) + friends
+                                    }
+                                    Toast.makeText(
+                                        context,
+                                        if (accept) "Đã đồng ý kết bạn!" else "Đã từ chối lời mời",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    refreshNotificationsAndRequests()
+                                }
+                                .onFailure { Toast.makeText(context, it.message ?: "Không xử lý được lời mời", Toast.LENGTH_SHORT).show() }
+                        }
+                    },
+                    onCancelFriendRequest = { reqId ->
+                        scope.launch {
+                            api.cancelFriendRequest(ZagerPreferences.DEFAULT_SERVER_URL, token, reqId)
+                                .onSuccess {
+                                    outgoingFriendRequests = outgoingFriendRequests.filterNot { it.id == reqId }
+                                    Toast.makeText(context, "Đã hủy lời mời kết bạn", Toast.LENGTH_SHORT).show()
+                                }
+                        }
+                    },
+                    onBack = { route = ZagerRoute.Friends }
                 )
             }
 
@@ -1426,19 +2373,20 @@ private fun ZagerOnlineApp(
                     settings = settings,
                     resolveFileUrl = { fileId -> api.fileUrl(ZagerPreferences.DEFAULT_SERVER_URL, fileId, token) },
                     onChangeAvatar = { uri ->
-                        scope.launch {
-                            val compressed = runCatching { FileUtils.compressImageForSending(context, uri) }.getOrDefault(uri)
-                            api.uploadFileChunked(context, ZagerPreferences.DEFAULT_SERVER_URL, token, compressed) { }
-                                .onSuccess { uploaded ->
-                                    api.updateMyAvatar(ZagerPreferences.DEFAULT_SERVER_URL, token, uploaded.fileId)
-                                        .onSuccess { updatedUser ->
-                                            currentUser = updatedUser
-                                            refreshFriendsList()
-                                            Toast.makeText(context, "Đã cập nhật ảnh đại diện", Toast.LENGTH_SHORT).show()
-                                        }
-                                        .onFailure { Toast.makeText(context, it.message ?: "Không lưu được ảnh đại diện", Toast.LENGTH_SHORT).show() }
-                                }
-                                .onFailure { Toast.makeText(context, it.message ?: "Không tải ảnh lên được", Toast.LENGTH_SHORT).show() }
+                        pendingCropEdit = Triple(uri, com.zager.app.ui.screens.CropMode.AVATAR) { croppedUri ->
+                            scope.launch {
+                                api.uploadFileChunked(context, ZagerPreferences.DEFAULT_SERVER_URL, token, croppedUri) { }
+                                    .onSuccess { uploaded ->
+                                        api.updateMyAvatar(ZagerPreferences.DEFAULT_SERVER_URL, token, uploaded.fileId)
+                                            .onSuccess { updatedUser ->
+                                                currentUser = updatedUser
+                                                refreshFriendsList()
+                                                Toast.makeText(context, "Đã cập nhật ảnh đại diện", Toast.LENGTH_SHORT).show()
+                                            }
+                                            .onFailure { Toast.makeText(context, it.message ?: "Không lưu được ảnh đại diện", Toast.LENGTH_SHORT).show() }
+                                    }
+                                    .onFailure { Toast.makeText(context, it.message ?: "Không tải ảnh lên được", Toast.LENGTH_SHORT).show() }
+                            }
                         }
                     },
                     onRemoveAvatar = {
@@ -1475,6 +2423,13 @@ private fun ZagerOnlineApp(
                         prefs.setAppPin(newPin)
                         pinLocked = newPin.isNotBlank()
                         Toast.makeText(context, if (newPin.isBlank()) "Đã tắt khóa PIN" else "Đã bật khóa PIN", Toast.LENGTH_SHORT).show()
+                    },
+                    onVerifyAppPin = { candidate -> prefs.verifyAppPin(candidate) },
+                    hasChatLockPin = prefs.getChatLockPin().isNotBlank(),
+                    onVerifyChatLockPin = { candidate -> candidate == prefs.getChatLockPin() },
+                    onChangeChatLockPin = { newPin ->
+                        prefs.setChatLockPin(newPin)
+                        Toast.makeText(context, "Đã đổi mã PIN khóa đoạn chat", Toast.LENGTH_SHORT).show()
                     },
                     onBackupExport = { uri ->
                         scope.launch {
@@ -1539,6 +2494,9 @@ private fun ZagerOnlineApp(
                             }.onFailure { Toast.makeText(context, it.message ?: "Không thể bỏ chặn", Toast.LENGTH_SHORT).show() }
                         }
                     },
+                    onApproveQrLogin = { code ->
+                        api.approveQrLogin(ZagerPreferences.DEFAULT_SERVER_URL, token, code)
+                    },
                     onLogout = {
                         ZagerBackgroundService.stop(context)
                         api.disconnectWebSocket()
@@ -1551,7 +2509,433 @@ private fun ZagerOnlineApp(
                     }
                 )
             }
+
+            is ZagerRoute.Profile -> {
+                ProfileWallScreen(
+                    currentUserId = user.id,
+                    profile = activeProfileWall,
+                    isLoading = profileLoading,
+                    resolveFileUrl = { fileId -> api.fileUrl(ZagerPreferences.DEFAULT_SERVER_URL, fileId, token) },
+                    onBack = { route = profileParentRoute },
+                    onChangeAvatar = { uri ->
+                        pendingCropEdit = Triple(uri, com.zager.app.ui.screens.CropMode.AVATAR) { croppedUri ->
+                            scope.launch {
+                                api.uploadFileChunked(context, ZagerPreferences.DEFAULT_SERVER_URL, token, croppedUri) { }
+                                    .onSuccess { up ->
+                                        api.updateMyAvatar(ZagerPreferences.DEFAULT_SERVER_URL, token, up.fileId)
+                                            .onSuccess { updatedUser ->
+                                                currentUser = updatedUser
+                                                api.getUserProfile(ZagerPreferences.DEFAULT_SERVER_URL, token, activeRoute.userId).onSuccess { activeProfileWall = it }
+                                                refreshFriendsList()
+                                                Toast.makeText(context, "Đã cập nhật ảnh đại diện", Toast.LENGTH_SHORT).show()
+                                            }
+                                    }
+                                    .onFailure { Toast.makeText(context, it.message ?: "Không tải ảnh lên được", Toast.LENGTH_SHORT).show() }
+                            }
+                        }
+                    },
+                    onChangeCover = { uri ->
+                        pendingCropEdit = Triple(uri, com.zager.app.ui.screens.CropMode.COVER) { croppedUri ->
+                            scope.launch {
+                                api.uploadFileChunked(context, ZagerPreferences.DEFAULT_SERVER_URL, token, croppedUri) { }
+                                    .onSuccess { up ->
+                                        api.updateMyProfile(ZagerPreferences.DEFAULT_SERVER_URL, token, coverFileId = up.fileId)
+                                            .onSuccess { activeProfileWall = it; Toast.makeText(context, "Đã cập nhật ảnh bìa", Toast.LENGTH_SHORT).show() }
+                                    }
+                                    .onFailure { Toast.makeText(context, it.message ?: "Không tải ảnh bìa lên được", Toast.LENGTH_SHORT).show() }
+                            }
+                        }
+                    },
+                    onUpdateBio = { bio ->
+                        scope.launch {
+                            api.updateMyProfile(ZagerPreferences.DEFAULT_SERVER_URL, token, bio = bio)
+                                .onSuccess { activeProfileWall = it; Toast.makeText(context, "Đã lưu tiểu sử", Toast.LENGTH_SHORT).show() }
+                                .onFailure { Toast.makeText(context, it.message ?: "Không lưu được tiểu sử", Toast.LENGTH_SHORT).show() }
+                        }
+                    },
+                    onCreatePost = { mediaType, uri, caption ->
+                        val doPost: (Uri, String?, String) -> Unit = { finalUri, preThumb, finalCaption ->
+                            scope.launch {
+                                Toast.makeText(context, "Đang đăng lên Trang chủ...", Toast.LENGTH_SHORT).show()
+                                val thumbId = preThumb ?: if (mediaType == "VIDEO") {
+                                    val tf = FileUtils.createLocalVideoThumbnailFile(context, finalUri)
+                                    if (tf != null) {
+                                        val tRes = api.uploadFileChunked(context, ZagerPreferences.DEFAULT_SERVER_URL, token, Uri.fromFile(tf)) {}
+                                        tf.delete()
+                                        tRes.getOrNull()?.fileId
+                                    } else null
+                                } else null
+                                api.uploadFileChunked(context, ZagerPreferences.DEFAULT_SERVER_URL, token, finalUri) { }
+                                    .onSuccess { up ->
+                                        api.createProfilePost(ZagerPreferences.DEFAULT_SERVER_URL, token, mediaType, up.fileId, finalCaption, thumbFileId = thumbId)
+                                            .onSuccess { activeProfileWall = it; Toast.makeText(context, "Đã đăng bài thành công!", Toast.LENGTH_SHORT).show() }
+                                            .onFailure { Toast.makeText(context, it.message ?: "Không đăng được bài", Toast.LENGTH_SHORT).show() }
+                                    }
+                                    .onFailure { Toast.makeText(context, it.message ?: "Không tải tệp lên được", Toast.LENGTH_SHORT).show() }
+                            }
+                        }
+                        if (mediaType == "IMAGE") {
+                            pendingImageEdit = uri to { editedUri -> doPost(editedUri, null, caption) }
+                        } else {
+                            pendingVideoEdit = uri to { editedUri, bakedThumb, overlayText ->
+                                scope.launch {
+                                    val preThumbId = if (bakedThumb != null) {
+                                        val tr = api.uploadFileChunked(context, ZagerPreferences.DEFAULT_SERVER_URL, token, Uri.fromFile(bakedThumb)) {}
+                                        bakedThumb.delete()
+                                        tr.getOrNull()?.fileId
+                                    } else null
+                                    val finalCap = caption.ifBlank { overlayText }
+                                    doPost(editedUri, preThumbId, finalCap)
+                                }
+                            }
+                        }
+                    },
+                    onDeletePost = { postId ->
+                        scope.launch {
+                            api.deleteProfilePost(ZagerPreferences.DEFAULT_SERVER_URL, token, postId)
+                                .onSuccess {
+                                    activeProfileWall = activeProfileWall?.let { w ->
+                                        val nextPosts = w.posts.filterNot { it.id == postId }
+                                        w.copy(posts = nextPosts, postCount = nextPosts.size)
+                                    }
+                                    Toast.makeText(context, "Đã xóa bài đăng", Toast.LENGTH_SHORT).show()
+                                }
+                        }
+                    },
+                    onToggleLike = { postId ->
+                        scope.launch {
+                            api.toggleProfilePostLike(ZagerPreferences.DEFAULT_SERVER_URL, token, postId)
+                                .onSuccess { (cnt, liked) ->
+                                    activeProfileWall = activeProfileWall?.let { w ->
+                                        w.copy(posts = w.posts.map { p -> if (p.id == postId) p.copy(likeCount = cnt, likedByMe = liked) else p })
+                                    }
+                                }
+                        }
+                    },
+                    onAddComment = { postId, content ->
+                        scope.launch {
+                            api.addProfilePostComment(ZagerPreferences.DEFAULT_SERVER_URL, token, postId, content)
+                                .onSuccess { cmt ->
+                                    activeProfileWall = activeProfileWall?.let { w ->
+                                        w.copy(posts = w.posts.map { p -> if (p.id == postId) p.copy(comments = p.comments + cmt) else p })
+                                    }
+                                }
+                        }
+                    },
+                    onDeleteComment = { postId, commentId ->
+                        scope.launch {
+                            api.deleteProfilePostComment(ZagerPreferences.DEFAULT_SERVER_URL, token, postId, commentId)
+                                .onSuccess {
+                                    activeProfileWall = activeProfileWall?.let { w ->
+                                        w.copy(posts = w.posts.map { p -> if (p.id == postId) p.copy(comments = p.comments.filterNot { it.id == commentId }) else p })
+                                    }
+                                    Toast.makeText(context, "Đã xóa bình luận", Toast.LENGTH_SHORT).show()
+                                }
+                                .onFailure { Toast.makeText(context, it.message ?: "Không xóa được bình luận", Toast.LENGTH_SHORT).show() }
+                        }
+                    },
+                    onOpenChat = { uid -> openChat(uid) },
+                    onAddFriend = { uname ->
+                        scope.launch {
+                            api.addFriend(ZagerPreferences.DEFAULT_SERVER_URL, token, uname)
+                                .onSuccess { r ->
+                                    val msg = r.message.ifBlank {
+                                        if (r.status == "PENDING") "Đã gửi lời mời kết bạn, đang chờ đồng ý!" else "Đã kết bạn!"
+                                    }
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    if (r.status == "FRIENDS") refreshFriendsList() else refreshNotificationsAndRequests()
+                                    api.getUserProfile(ZagerPreferences.DEFAULT_SERVER_URL, token, activeRoute.userId).onSuccess { activeProfileWall = it }
+                                }
+                                .onFailure { Toast.makeText(context, it.message ?: "Không thể kết bạn", Toast.LENGTH_SHORT).show() }
+                        }
+                    },
+                    onUnfriend = { uid -> performUnfriend(uid) },
+                    onRefresh = {
+                        profileLoading = true
+                        scope.launch {
+                            api.getUserProfile(ZagerPreferences.DEFAULT_SERVER_URL, token, activeRoute.userId)
+                                .onSuccess { activeProfileWall = it }
+                            profileLoading = false
+                        }
+                    }
+                )
+            }
+
+            is ZagerRoute.Feed -> {
+                com.zager.app.ui.screens.FeedScreen(
+                    currentUserId = user.id,
+                    posts = feedPosts,
+                    isLoading = feedLoading,
+                    resolveFileUrl = { fileId -> api.fileUrl(ZagerPreferences.DEFAULT_SERVER_URL, fileId, token) },
+                    onBack = { route = ZagerRoute.Friends },
+                    onRefresh = {
+                        feedLoading = true
+                        scope.launch {
+                            api.getFeed(ZagerPreferences.DEFAULT_SERVER_URL, token).onSuccess { feedPosts = it }
+                            feedLoading = false
+                        }
+                    },
+                    onOpenProfile = { uid ->
+                        profileParentRoute = ZagerRoute.Feed
+                        route = ZagerRoute.Profile(uid)
+                        profileLoading = true
+                        scope.launch {
+                            api.getUserProfile(ZagerPreferences.DEFAULT_SERVER_URL, token, uid).onSuccess { activeProfileWall = it }
+                            profileLoading = false
+                        }
+                    },
+                    onToggleLike = { postId ->
+                        scope.launch {
+                            api.toggleProfilePostLike(ZagerPreferences.DEFAULT_SERVER_URL, token, postId)
+                                .onSuccess { (cnt, liked) ->
+                                    feedPosts = feedPosts.map { p -> if (p.id == postId) p.copy(likeCount = cnt, likedByMe = liked) else p }
+                                }
+                        }
+                    },
+                    onAddComment = { postId, content ->
+                        scope.launch {
+                            api.addProfilePostComment(ZagerPreferences.DEFAULT_SERVER_URL, token, postId, content)
+                                .onSuccess { cmt ->
+                                    feedPosts = feedPosts.map { p -> if (p.id == postId) p.copy(comments = p.comments + cmt) else p }
+                                }
+                        }
+                    },
+                    onDeletePost = { postId ->
+                        scope.launch {
+                            api.deleteProfilePost(ZagerPreferences.DEFAULT_SERVER_URL, token, postId).onSuccess {
+                                feedPosts = feedPosts.filterNot { it.id == postId }
+                                Toast.makeText(context, "Đã xóa bài đăng", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    onDeleteComment = { postId, commentId ->
+                        scope.launch {
+                            api.deleteProfilePostComment(ZagerPreferences.DEFAULT_SERVER_URL, token, postId, commentId)
+                                .onSuccess {
+                                    feedPosts = feedPosts.map { p -> if (p.id == postId) p.copy(comments = p.comments.filterNot { it.id == commentId }) else p }
+                                    Toast.makeText(context, "Đã xóa bình luận", Toast.LENGTH_SHORT).show()
+                                }
+                                .onFailure { Toast.makeText(context, it.message ?: "Không xóa được bình luận", Toast.LENGTH_SHORT).show() }
+                        }
+                    }
+                )
+            }
         }
+        }
+
+        // Story 24h upload caption + optional 30s music dialog
+        pendingStoryUri?.let { (mediaType, uri) ->
+            com.zager.app.ui.screens.SoftGlassDialog(
+                onDismissRequest = { pendingStoryUri = null; storySelectedMusic = null },
+                title = { Text(if (mediaType == "VIDEO") "🎬 Đăng Story Video" else "✨ Đăng Story Ảnh") },
+                text = {
+                    androidx.compose.foundation.layout.Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(androidx.compose.ui.unit.Dp(10f))) {
+                        androidx.compose.material3.OutlinedTextField(
+                            shape = com.zager.app.ui.screens.SoftGlassFieldShape,
+                            value = storyCaptionDraft,
+                            onValueChange = { if (it.length <= 200) storyCaptionDraft = it },
+                            label = { Text("Chú thích (tùy chọn)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = { showStoryMusicPicker = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = com.zager.app.ui.screens.SoftGlassFieldShape
+                        ) {
+                            Text(
+                                storySelectedMusic?.let { "🎵 ${it.title} • ${it.artist}" } ?: "🎵 Chèn nhạc nền 30s (tùy chọn)",
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            )
+                        }
+                        if (storySelectedMusic != null) {
+                            TextButton(onClick = { storySelectedMusic = null }) {
+                                Text("Gỡ nhạc nền", color = androidx.compose.material3.MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val cap = storyCaptionDraft.trim()
+                        val selMusic = storySelectedMusic
+                        pendingStoryUri = null
+                        storySelectedMusic = null
+                        val doStoryUpload: (Uri, String?) -> Unit = { finalUri, preThumb ->
+                            scope.launch {
+                                Toast.makeText(context, "Đang đăng Story 24h...", Toast.LENGTH_SHORT).show()
+                                val thumbId = preThumb ?: if (mediaType == "VIDEO") {
+                                    val tf = preBakedStoryThumb ?: FileUtils.createLocalVideoThumbnailFile(context, finalUri)
+                                    preBakedStoryThumb = null
+                                    if (tf != null) {
+                                        val tRes = api.uploadFileChunked(context, ZagerPreferences.DEFAULT_SERVER_URL, token, Uri.fromFile(tf)) {}
+                                        tf.delete()
+                                        tRes.getOrNull()?.fileId
+                                    } else null
+                                } else null
+                                api.uploadFileChunked(context, ZagerPreferences.DEFAULT_SERVER_URL, token, finalUri) {}
+                                    .onSuccess { up ->
+                                        api.createStory(
+                                            baseUrl = ZagerPreferences.DEFAULT_SERVER_URL,
+                                            token = token,
+                                            mediaType = mediaType,
+                                            fileId = up.fileId,
+                                            caption = cap,
+                                            thumbFileId = thumbId,
+                                            musicTitle = selMusic?.title.orEmpty(),
+                                            musicArtist = selMusic?.artist.orEmpty(),
+                                            musicPreviewUrl = selMusic?.previewUrl.orEmpty(),
+                                            musicArtworkUrl = selMusic?.artworkUrl.orEmpty()
+                                        )
+                                            .onSuccess {
+                                                api.getStories(ZagerPreferences.DEFAULT_SERVER_URL, token).onSuccess { stories = it }
+                                                Toast.makeText(context, "Đã đăng Story 24h!", Toast.LENGTH_SHORT).show()
+                                            }
+                                            .onFailure { Toast.makeText(context, it.message ?: "Không đăng được Story", Toast.LENGTH_SHORT).show() }
+                                    }
+                                    .onFailure { Toast.makeText(context, it.message ?: "Không tải tệp Story lên được", Toast.LENGTH_SHORT).show() }
+                            }
+                        }
+                        doStoryUpload(uri, null)
+                    }) { Text("Đăng ngay") }
+                },
+                dismissButton = { TextButton(onClick = { pendingStoryUri = null; storySelectedMusic = null; preBakedStoryThumb?.delete(); preBakedStoryThumb = null }) { Text("Hủy") } }
+            )
+        }
+
+        val activeLt = listenTogetherState
+        val showYtHost = activeLt != null && activeLt.joined &&
+            activeLt.currentTrack.sourceType == "youtube" && listenWebView != null
+        if (showYtHost || listenReactions.isNotEmpty()) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (showYtHost) {
+                    val lt = activeLt!!
+                    com.zager.app.ui.screens.YouTubeMvHost(
+                        webView = listenWebView,
+                        showMv = lt.showMv,
+                        modifier = if (lt.showMv) {
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 190.dp, end = 10.dp)
+                        } else {
+                            Modifier.align(Alignment.TopStart)
+                        }
+                    )
+                }
+                if (listenReactions.isNotEmpty()) {
+                    com.zager.app.ui.screens.FloatingListenReactions(
+                        reactions = listenReactions,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(bottom = 86.dp, end = 12.dp)
+                    )
+                }
+            }
+        }
+
+        if (showStoryMusicPicker) {
+            com.zager.app.ui.screens.MusicTrackPickerDialog(
+                title = "🎵 Nhạc nền Story (30s)",
+                allowSkip = true,
+                onSearchMusic = { q -> api.searchMusic(ZagerPreferences.DEFAULT_SERVER_URL, token, q) },
+                onSelect = { track ->
+                    storySelectedMusic = track
+                    showStoryMusicPicker = false
+                },
+                onSkip = {
+                    storySelectedMusic = null
+                    showStoryMusicPicker = false
+                },
+                onDismiss = { showStoryMusicPicker = false }
+            )
+        }
+
+        // Crop / Zoom Confirm Dialog for Avatar (1:1 circle), Cover (16:9), Wallpaper (9:16)
+        pendingCropEdit?.let { (srcUri, cropMode, onCropped) ->
+            com.zager.app.ui.screens.ImageCropConfirmDialog(
+                sourceUri = srcUri,
+                mode = cropMode,
+                onConfirm = { outUri ->
+                    pendingCropEdit = null
+                    onCropped(outUri)
+                },
+                onDismiss = { pendingCropEdit = null }
+            )
+        }
+
+        // Image Editor Dialog (crop, rotate, filter, draw, text, emoji)
+        pendingImageEdit?.let { (srcUri, onEdited) ->
+            com.zager.app.ui.screens.ImageEditorDialog(
+                sourceUri = srcUri,
+                onDone = { outUri ->
+                    pendingImageEdit = null
+                    onEdited(outUri)
+                },
+                onSkip = {
+                    pendingImageEdit = null
+                    onEdited(srcUri)
+                },
+                onDismiss = { pendingImageEdit = null }
+            )
+        }
+
+        // Video Editor Dialog (trim, mute, filter preview, text baked into 0ms thumbnail)
+        pendingVideoEdit?.let { (srcUri, onEdited) ->
+            fun finishVideoEdit(chosenUri: Uri, bakedThumb: java.io.File?, overlayText: String) {
+                scope.launch {
+                    val needsAvc = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.zager.app.util.VideoCompressor.needsH264Transcode(context, chosenUri)
+                    }
+                    val finalUri = if (needsAvc) {
+                        Toast.makeText(context, "Đang chuyển video H.265/HEVC sang H.264 để xem được trên Web PC...", Toast.LENGTH_LONG).show()
+                        val converted = com.zager.app.util.VideoCompressor.compressTo720p(context, chosenUri, forceH264 = true)
+                        if (converted != null) Uri.fromFile(converted) else chosenUri
+                    } else chosenUri
+                    onEdited(finalUri, bakedThumb, overlayText)
+                }
+            }
+            com.zager.app.ui.screens.VideoEditorDialog(
+                sourceUri = srcUri,
+                onDone = { outUri, bakedThumb, overlayText ->
+                    pendingVideoEdit = null
+                    finishVideoEdit(outUri, bakedThumb, overlayText)
+                },
+                onSkip = {
+                    pendingVideoEdit = null
+                    finishVideoEdit(srcUri, null, "")
+                },
+                onDismiss = { pendingVideoEdit = null }
+            )
+        }
+
+        // Chat Lock PIN overlays
+        pendingUnlockTarget?.let { (label, onUnlocked) ->
+            ChatLockPinDialog(
+                title = "🔒 Mở khóa $label",
+                expectedPin = prefs.getChatLockPin(),
+                isSettingNew = false,
+                onSuccess = {
+                    pendingUnlockTarget = null
+                    onUnlocked()
+                },
+                onDismiss = { pendingUnlockTarget = null }
+            )
+        }
+        settingNewChatPinFor?.let { chatKey ->
+            ChatLockPinDialog(
+                title = "🔒 Đặt mã PIN khóa đoạn chat",
+                expectedPin = "",
+                isSettingNew = true,
+                onSuccess = { newPin ->
+                    prefs.setChatLockPin(newPin)
+                    prefs.toggleChatLocked(chatKey)
+                    lockedChatKeys = prefs.getLockedChatKeys()
+                    settingNewChatPinFor = null
+                    Toast.makeText(context, "Đã đặt PIN và khóa đoạn chat", Toast.LENGTH_SHORT).show()
+                },
+                onDismiss = { settingNewChatPinFor = null }
+            )
         }
 
         // Incoming Call Dialog
@@ -1564,6 +2948,8 @@ private fun ZagerOnlineApp(
                 confirmButton = {
                     Button(
                         onClick = {
+                            CallAudioHelper.stopAll()
+                            NotificationHelper.cancelIncomingCallNotification(context, offer.callId)
                             incomingCall = null
                             remoteSignals.resetReplayCache()
                             callConnected = true
@@ -1588,6 +2974,8 @@ private fun ZagerOnlineApp(
                 dismissButton = {
                     TextButton(
                         onClick = {
+                            CallAudioHelper.stopAll()
+                            NotificationHelper.cancelIncomingCallNotification(context, offer.callId)
                             incomingCall = null
                             scope.launch {
                                 api.saveCallHistory(
@@ -1691,30 +3079,124 @@ private fun ServerStatusDialogs(
     onOpenUpdateUrl: (String) -> Unit
 ) {
     val cfg = serverConfig
-    if (cfg != null && cfg.minVersionCode > currentVersionCode && dismissedUpdateVersion < cfg.minVersionCode) {
-        AlertDialog(
-            onDismissRequest = { onDismissUpdate(cfg.minVersionCode) },
-            title = { Text("Cập nhật Zager mới") },
-            text = {
-                Text(
-                    cfg.updateMessage.ifBlank {
-                        "Máy chủ yêu cầu phiên bản mới hơn (v${cfg.minVersionCode}). Vui lòng cập nhật ứng dụng."
+    if (cfg != null && cfg.minVersionCode > currentVersionCode && (cfg.forceUpdate || dismissedUpdateVersion < cfg.minVersionCode)) {
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        val scope = rememberCoroutineScope()
+        var isDownloading by remember(cfg.updateUrl) { mutableStateOf(false) }
+        var downloadProgress by remember(cfg.updateUrl) { mutableStateOf(0f) }
+        var updateStatus by remember(cfg.updateUrl) { mutableStateOf<String?>(null) }
+
+        val startDirectUpdate: () -> Unit = {
+            if (!FileUtils.canRequestPackageInstalls(ctx)) {
+                updateStatus = "Vui lòng bật quyền 'Cài đặt ứng dụng không rõ nguồn gốc' cho Zager rồi bấm Cập nhật lại."
+                FileUtils.openUnknownAppSourcesSettings(ctx)
+            } else if (!isDownloading) {
+                isDownloading = true
+                downloadProgress = 0f
+                updateStatus = "Đang tải bản cập nhật..."
+                scope.launch {
+                    val res = FileUtils.downloadApkToCacheWithProgress(ctx, cfg.updateUrl) { p ->
+                        downloadProgress = p
                     }
-                )
-            },
-            confirmButton = {
-                if (cfg.updateUrl.isNotBlank()) {
-                    Button(onClick = { onOpenUpdateUrl(cfg.updateUrl) }) { Text("Tải bản mới") }
-                } else {
-                    Button(onClick = { onDismissUpdate(cfg.minVersionCode) }) { Text("Đã hiểu") }
-                }
-            },
-            dismissButton = {
-                if (cfg.updateUrl.isNotBlank()) {
-                    TextButton(onClick = { onDismissUpdate(cfg.minVersionCode) }) { Text("Để sau") }
+                    isDownloading = false
+                    res.onSuccess { apkFile ->
+                        updateStatus = "Đang mở trình cài đặt..."
+                        if (!FileUtils.installApk(ctx, apkFile)) {
+                            updateStatus = "Không mở được trình cài đặt, đang mở trình duyệt..."
+                            onOpenUpdateUrl(cfg.updateUrl)
+                        }
+                    }.onFailure { err ->
+                        if (err.message == "NOT_APK") {
+                            updateStatus = "Link không phải tệp .apk trực tiếp, đang mở trình duyệt..."
+                        } else {
+                            updateStatus = "Tải trực tiếp thất bại, đang mở trình duyệt..."
+                        }
+                        onOpenUpdateUrl(cfg.updateUrl)
+                    }
                 }
             }
-        )
+        }
+
+        val dialogContent: @Composable () -> Unit = {
+            androidx.compose.foundation.layout.Column(
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(
+                    androidx.compose.ui.unit.Dp(10f)
+                )
+            ) {
+                Text(
+                    cfg.updateMessage.ifBlank {
+                        if (cfg.forceUpdate) {
+                            "Phiên bản hiện tại đã cũ. Vui lòng cập nhật lên bản mới (v${cfg.minVersionCode}+) để tiếp tục sử dụng."
+                        } else {
+                            "Máy chủ yêu cầu phiên bản mới hơn (v${cfg.minVersionCode}). Vui lòng cập nhật ứng dụng."
+                        }
+                    }
+                )
+                if (isDownloading) {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { downloadProgress },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "Đang tải: ${(downloadProgress * 100).toInt()}%",
+                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall
+                    )
+                }
+                if (!updateStatus.isNullOrBlank() && !isDownloading) {
+                    Text(
+                        text = updateStatus!!,
+                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                        color = androidx.compose.material3.MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+
+        if (cfg.forceUpdate) {
+            AlertDialog(
+                onDismissRequest = {},
+                properties = androidx.compose.ui.window.DialogProperties(
+                    dismissOnBackPress = false,
+                    dismissOnClickOutside = false
+                ),
+                title = { Text("Bắt buộc cập nhật Zager") },
+                text = dialogContent,
+                confirmButton = {
+                    if (cfg.updateUrl.isNotBlank()) {
+                        Button(enabled = !isDownloading, onClick = startDirectUpdate) {
+                            Text(if (isDownloading) "Đang tải..." else "Cập nhật ngay")
+                        }
+                    } else {
+                        Button(onClick = { (ctx as? android.app.Activity)?.finishAffinity() }) { Text("Thoát app") }
+                    }
+                },
+                dismissButton = {
+                    if (cfg.updateUrl.isNotBlank() && !isDownloading) {
+                        TextButton(onClick = { (ctx as? android.app.Activity)?.finishAffinity() }) { Text("Thoát app") }
+                    }
+                }
+            )
+        } else {
+            AlertDialog(
+                onDismissRequest = { if (!isDownloading) onDismissUpdate(cfg.minVersionCode) },
+                title = { Text("Cập nhật Zager mới") },
+                text = dialogContent,
+                confirmButton = {
+                    if (cfg.updateUrl.isNotBlank()) {
+                        Button(enabled = !isDownloading, onClick = startDirectUpdate) {
+                            Text(if (isDownloading) "Đang tải..." else "Cập nhật ngay")
+                        }
+                    } else {
+                        Button(onClick = { onDismissUpdate(cfg.minVersionCode) }) { Text("Đã hiểu") }
+                    }
+                },
+                dismissButton = {
+                    if (cfg.updateUrl.isNotBlank() && !isDownloading) {
+                        TextButton(onClick = { onDismissUpdate(cfg.minVersionCode) }) { Text("Để sau") }
+                    }
+                }
+            )
+        }
         return
     }
 

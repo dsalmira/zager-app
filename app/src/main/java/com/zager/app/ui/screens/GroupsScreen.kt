@@ -45,9 +45,18 @@ fun GroupsScreen(
     var renameTarget by remember { mutableStateOf<GroupInfo?>(null) }
     var renameText by remember { mutableStateOf("") }
 
+    SoftGlassBackdrop {
     Scaffold(
+        containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = Color.Transparent,
+                    titleContentColor = MaterialTheme.colorScheme.onBackground,
+                    navigationIconContentColor = MaterialTheme.colorScheme.onBackground,
+                    actionIconContentColor = MaterialTheme.colorScheme.onBackground
+                ),
                 title = { Text("Nhóm chat (${groups.size})", fontWeight = FontWeight.Bold) },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Quay lại") } },
                 actions = { IconButton(onClick = { creating = true }) { Icon(Icons.Rounded.GroupAdd, contentDescription = "Tạo nhóm") } }
@@ -115,7 +124,7 @@ fun GroupsScreen(
 
     actionGroup?.let { group ->
         val canRename = canUserEditGroupInfo(group, currentUserId)
-        AlertDialog(
+        SoftGlassDialog(
             onDismissRequest = { actionGroup = null },
             title = { Text(group.name) },
             text = {
@@ -144,7 +153,7 @@ fun GroupsScreen(
     }
 
     confirmClear?.let { group ->
-        AlertDialog(
+        SoftGlassDialog(
             onDismissRequest = { confirmClear = null },
             title = { Text("Xóa tin nhắn?") },
             text = { Text("Lịch sử nhóm \"${group.name}\" sẽ chỉ bị xóa trên máy bạn. Thành viên khác vẫn giữ nguyên.") },
@@ -158,7 +167,7 @@ fun GroupsScreen(
     }
 
     confirmLeave?.let { group ->
-        AlertDialog(
+        SoftGlassDialog(
             onDismissRequest = { confirmLeave = null },
             title = { Text("Rời nhóm \"${group.name}\"?") },
             text = { Text("Bạn sẽ không còn nhận tin nhắn từ nhóm này.") },
@@ -172,7 +181,7 @@ fun GroupsScreen(
     }
 
     renameTarget?.let { group ->
-        AlertDialog(
+        SoftGlassDialog(
             onDismissRequest = { renameTarget = null },
             title = { Text("Đổi tên nhóm") },
             text = {
@@ -197,7 +206,7 @@ fun GroupsScreen(
     if (creating) {
         var name by remember { mutableStateOf("") }
         val selected = remember { mutableStateListOf<String>() }
-        AlertDialog(
+        SoftGlassDialog(
             onDismissRequest = { creating = false },
             title = { Text("Tạo nhóm") },
             text = {
@@ -218,5 +227,6 @@ fun GroupsScreen(
             confirmButton = { TextButton(onClick = { if (name.isNotBlank()) { onCreateGroup(name.trim(), selected.toList()); creating = false } }) { Text("Tạo") } },
             dismissButton = { TextButton(onClick = { creating = false }) { Text("Hủy") } }
         )
+    }
     }
 }

@@ -88,12 +88,17 @@ fun SettingsScreen(
     onToggleDarkMode: (Boolean) -> Unit,
     onSelectAccent: (AccentPreset) -> Unit,
     onSelectChatFontSize: (String) -> Unit = {},
+    onApproveQrLogin: suspend (String) -> Result<Unit> = { Result.failure(Exception("Chưa hỗ trợ")) },
     onToggleNotifications: (Boolean) -> Unit,
     searchable: Boolean,
     allowFriendAdd: Boolean,
     onPrivacyChange: (Boolean, Boolean) -> Unit,
     appLockEnabled: Boolean,
     onSetAppPin: (String) -> Unit,
+    onVerifyAppPin: (String) -> Boolean = { true },
+    hasChatLockPin: Boolean = false,
+    onVerifyChatLockPin: (String) -> Boolean = { true },
+    onChangeChatLockPin: (String) -> Unit = {},
     onBackupExport: (Uri) -> Unit,
     onBackupImport: (Uri) -> Unit,
     storedFiles: List<StoredFileItem>,
@@ -108,8 +113,12 @@ fun SettingsScreen(
     onLogout: () -> Unit
 ) {
     val context = LocalContext.current
+    var currentPin by remember { mutableStateOf("") }
     var pin by remember { mutableStateOf("") }
     var pinConfirm by remember { mutableStateOf("") }
+    var oldChatPin by remember { mutableStateOf("") }
+    var newChatPin by remember { mutableStateOf("") }
+    var newChatPinConfirm by remember { mutableStateOf("") }
     var showStorageManager by remember { mutableStateOf(false) }
     var filePendingDelete by remember { mutableStateOf<StoredFileItem?>(null) }
     var showDevices by remember { mutableStateOf(false) }
@@ -135,11 +144,17 @@ fun SettingsScreen(
     val saveBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri -> uri?.let(onBackupExport) }
     val loadBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(onBackupImport) }
 
+    SoftGlassBackdrop {
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = Color.Transparent,
+                    titleContentColor = MaterialTheme.colorScheme.onBackground,
+                    navigationIconContentColor = MaterialTheme.colorScheme.onBackground
+                ),
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(imageVector = Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Quay lại")
@@ -155,9 +170,9 @@ fun SettingsScreen(
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+            SoftGlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -192,26 +207,68 @@ fun SettingsScreen(
                 }
             }
 
-            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+            SoftGlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text("Khóa ứng dụng", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Text(if (appLockEnabled) "Đang bật khóa bằng mã PIN" else "Đặt mã PIN để khóa Zager khi rời ứng dụng", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(value = pin, onValueChange = { pin = it.filter(Char::isDigit).take(8) }, label = { Text("Mã PIN 4–8 số (để trống để tắt)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true, modifier = Modifier.fillMaxWidth())
-                    if (pin.isNotBlank()) {
-                        Spacer(Modifier.height(6.dp))
-                        OutlinedTextField(value = pinConfirm, onValueChange = { pinConfirm = it.filter(Char::isDigit).take(8) }, label = { Text("Nhập lại mã PIN") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Text("🔒 Khóa ứng dụng", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(if (appLockEnabled) "Đang bật khóa bằng mã PIN — cần nhập PIN cũ để tắt hoặc đổi" else "Đặt mã PIN để khóa Zager khi rời ứng dụng", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (appLockEnabled) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(shape = SoftGlassFieldShape, value = currentPin, onValueChange = { currentPin = it.filter(Char::isDigit).take(8) }, label = { Text("Mã PIN hiện tại") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true, modifier = Modifier.fillMaxWidth())
                     }
                     Spacer(Modifier.height(8.dp))
-                    OutlinedButton(onClick = {
-                        if (pin.isBlank()) onSetAppPin("")
-                        else if (pin.length >= 4 && pin == pinConfirm) { onSetAppPin(pin); pin = ""; pinConfirm = "" }
-                        else Toast.makeText(context, "PIN phải có 4–8 số và hai lần nhập phải trùng nhau", Toast.LENGTH_SHORT).show()
-                    }, modifier = Modifier.fillMaxWidth()) { Text(if (pin.isBlank()) "Tắt khóa PIN" else "Lưu mã PIN") }
+                    OutlinedTextField(shape = SoftGlassFieldShape, value = pin, onValueChange = { pin = it.filter(Char::isDigit).take(8) }, label = { Text(if (appLockEnabled) "Mã PIN mới 4–8 số (để trống để tắt)" else "Mã PIN 4–8 số") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    if (pin.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(shape = SoftGlassFieldShape, value = pinConfirm, onValueChange = { pinConfirm = it.filter(Char::isDigit).take(8) }, label = { Text("Nhập lại mã PIN mới") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(shape = SoftGlassFieldShape, onClick = {
+                        if (appLockEnabled && !onVerifyAppPin(currentPin)) {
+                            Toast.makeText(context, "Mã PIN hiện tại không đúng", Toast.LENGTH_SHORT).show()
+                            return@OutlinedButton
+                        }
+                        if (pin.isBlank()) {
+                            if (appLockEnabled) {
+                                onSetAppPin("")
+                                currentPin = ""; pin = ""; pinConfirm = ""
+                            }
+                        } else if (pin.length >= 4 && pin == pinConfirm) {
+                            onSetAppPin(pin)
+                            currentPin = ""; pin = ""; pinConfirm = ""
+                        } else {
+                            Toast.makeText(context, "PIN mới phải có 4–8 số và hai lần nhập phải trùng nhau", Toast.LENGTH_SHORT).show()
+                        }
+                    }, modifier = Modifier.fillMaxWidth()) { Text(if (pin.isBlank() && appLockEnabled) "Tắt khóa PIN" else "Lưu mã PIN") }
                 }
             }
 
-            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+            if (hasChatLockPin) {
+                SoftGlassCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text("🔐 Đổi mã PIN khóa đoạn chat", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text("Cần nhập đúng PIN đoạn chat hiện tại để đổi sang PIN mới", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(shape = SoftGlassFieldShape, value = oldChatPin, onValueChange = { oldChatPin = it.filter(Char::isDigit).take(6) }, label = { Text("Mã PIN đoạn chat hiện tại") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true, modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(shape = SoftGlassFieldShape, value = newChatPin, onValueChange = { newChatPin = it.filter(Char::isDigit).take(6) }, label = { Text("Mã PIN đoạn chat mới (4–6 số)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true, modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(shape = SoftGlassFieldShape, value = newChatPinConfirm, onValueChange = { newChatPinConfirm = it.filter(Char::isDigit).take(6) }, label = { Text("Nhập lại mã PIN mới") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true, modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(shape = SoftGlassFieldShape, onClick = {
+                            if (!onVerifyChatLockPin(oldChatPin)) {
+                                Toast.makeText(context, "PIN đoạn chat hiện tại không đúng", Toast.LENGTH_SHORT).show()
+                            } else if (newChatPin.length < 4 || newChatPin != newChatPinConfirm) {
+                                Toast.makeText(context, "PIN mới phải có 4–6 số và trùng khớp", Toast.LENGTH_SHORT).show()
+                            } else {
+                                onChangeChatLockPin(newChatPin)
+                                oldChatPin = ""; newChatPin = ""; newChatPinConfirm = ""
+                            }
+                        }, modifier = Modifier.fillMaxWidth()) { Text("Đổi PIN đoạn chat") }
+                    }
+                }
+            }
+
+            SoftGlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text("Giao diện & Màu chủ đạo", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Spacer(modifier = Modifier.height(12.dp))
@@ -257,7 +314,22 @@ fun SettingsScreen(
                 }
             }
 
-            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+            var showQrWebLogin by remember { mutableStateOf(false) }
+            SoftGlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text("Đăng nhập Zager Web nhanh (QR)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text("Quét hoặc nhập mã QR trên Zager Web để đăng nhập ngay không cần mật khẩu.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(shape = SoftGlassFieldShape, onClick = { showQrWebLogin = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text("📷 Quét mã QR đăng nhập Web")
+                    }
+                }
+            }
+            if (showQrWebLogin) {
+                QrWebLoginDialog(onApproveCode = onApproveQrLogin, onDismiss = { showQrWebLogin = false })
+            }
+
+            SoftGlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text("Quyền riêng tư", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Spacer(modifier = Modifier.height(10.dp))
@@ -267,7 +339,7 @@ fun SettingsScreen(
                 }
             }
 
-            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+            SoftGlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text("Sao lưu & khôi phục", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Text("Xuất lịch sử tin nhắn và tùy chọn chat thành tệp JSON.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -277,7 +349,7 @@ fun SettingsScreen(
                 }
             }
 
-            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+            SoftGlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text("Quản lý dung lượng", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Text("Xem các tệp đang lưu trên máy chủ và xóa tệp không cần thiết.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -286,7 +358,7 @@ fun SettingsScreen(
                 }
             }
 
-            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+            SoftGlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text("Thiết bị đã đăng nhập", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Text("Quản lý các phiên đăng nhập của tài khoản.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -295,7 +367,7 @@ fun SettingsScreen(
                 }
             }
 
-            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+            SoftGlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text("Chia sẻ liên hệ", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Text("Bạn bè có thể quét mã để xem username của bạn.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -304,7 +376,7 @@ fun SettingsScreen(
                 }
             }
 
-            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+            SoftGlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text("Tài khoản đã chặn", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(8.dp))
@@ -312,7 +384,7 @@ fun SettingsScreen(
                 }
             }
 
-            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+            SoftGlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text("Thông báo mọi lúc & Bóng chat", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Spacer(modifier = Modifier.height(10.dp))
@@ -403,7 +475,7 @@ fun SettingsScreen(
     }
 
     if (showStorageManager) {
-        AlertDialog(
+        SoftGlassDialog(
             onDismissRequest = { showStorageManager = false },
             title = { Text("Tệp của bạn (${storedFiles.size})") },
             text = {
@@ -425,7 +497,7 @@ fun SettingsScreen(
         )
     }
     if (showDevices) {
-        AlertDialog(
+        SoftGlassDialog(
             onDismissRequest = { showDevices = false },
             title = { Text("Thiết bị đăng nhập (${devices.size})") },
             text = {
@@ -447,7 +519,7 @@ fun SettingsScreen(
         )
     }
     if (showBlockedUsers) {
-        AlertDialog(
+        SoftGlassDialog(
             onDismissRequest = { showBlockedUsers = false },
             title = { Text("Tài khoản đã chặn (${blockedUsers.size})") },
             text = {
@@ -466,7 +538,7 @@ fun SettingsScreen(
         )
     }
     filePendingDelete?.let { file ->
-        AlertDialog(
+        SoftGlassDialog(
             onDismissRequest = { filePendingDelete = null },
             title = { Text("Xóa tệp?") },
             text = { Text("Tệp ${file.fileName} sẽ bị xóa khỏi máy chủ. Tin nhắn có đính kèm tệp này sẽ không tải được nữa.") },
@@ -475,7 +547,7 @@ fun SettingsScreen(
         )
     }
     if (showQr) {
-        AlertDialog(
+        SoftGlassDialog(
             onDismissRequest = { showQr = false },
             title = { Text("Liên hệ Zager") },
             text = {
@@ -487,6 +559,7 @@ fun SettingsScreen(
             },
             confirmButton = { TextButton(onClick = { showQr = false }) { Text("Đóng") } }
         )
+    }
     }
 }
 
