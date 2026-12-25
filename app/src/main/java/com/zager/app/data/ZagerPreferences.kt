@@ -262,6 +262,12 @@ class ZagerPreferences(context: Context) {
         return prefs.getString(friendAvatarKey(friendId), null)?.takeIf { it.isNotBlank() && it != "null" }
     }
 
+    fun getDismissedUpdateVersion(): Int = prefs.getInt(KEY_DISMISSED_UPDATE_VERSION, 0)
+
+    fun setDismissedUpdateVersion(versionCode: Int) {
+        prefs.edit().putInt(KEY_DISMISSED_UPDATE_VERSION, versionCode).apply()
+    }
+
     companion object {
         const val DEFAULT_SERVER_URL = "https://zager-server.24hpage.workers.dev"
         private const val KEY_DARK_MODE = "dark_mode"
@@ -275,6 +281,7 @@ class ZagerPreferences(context: Context) {
         private const val KEY_APP_PIN_SALT = "app_pin_salt"
         private const val KEY_LOCKED_CHATS = "locked_chat_keys"
         private const val KEY_CHAT_LOCK_PIN = "chat_lock_pin"
+        private const val KEY_DISMISSED_UPDATE_VERSION = "dismissed_update_version"
 
         private fun lastNotificationMessageKey(userId: String, friendId: String) =
             "last_notification_message_${userId}_$friendId"

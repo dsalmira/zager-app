@@ -3,6 +3,7 @@ package com.zager.app.util
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -11,8 +12,10 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.io.OutputStream
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -128,22 +131,94 @@ object FileUtils {
         }
     }
 
+    private const val UPDATE_APK_FILE = "zager_update.apk"
+    private const val UPDATE_APK_PART_FILE = "zager_update.apk.part"
+
+    fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                digest.update(buf, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    fun verifyApkPackage(context: Context, apkFile: File, minVersionCode: Int = 0): Boolean {
+        return runCatching {
+            if (!apkFile.exists() || apkFile.length() < 1024L) return@runCatching false
+            val pm = context.packageManager
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, 0)
+            } ?: return@runCatching false
+            if (info.packageName != context.packageName) return@runCatching false
+            val apkCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode.toInt()
+            else @Suppress("DEPRECATION") info.versionCode
+            if (minVersionCode > 0 && apkCode < minVersionCode) return@runCatching false
+            true
+        }.getOrDefault(false)
+    }
+
+    fun getCachedValidUpdateApk(
+        context: Context,
+        expectedVersionCode: Int,
+        expectedSha256: String = ""
+    ): File? {
+        val file = File(context.cacheDir, UPDATE_APK_FILE)
+        if (!file.exists() || file.length() < 1024L) return null
+        val cleanSha = expectedSha256.trim().lowercase(Locale.US)
+        if (cleanSha.length == 64) {
+            val actualSha = runCatching { sha256Hex(file) }.getOrNull() ?: return null
+            if (actualSha != cleanSha) {
+                file.delete()
+                return null
+            }
+        }
+        if (!verifyApkPackage(context, file, expectedVersionCode)) {
+            file.delete()
+            return null
+        }
+        return file
+    }
+
+    fun clearCachedUpdateApk(context: Context) {
+        runCatching { File(context.cacheDir, UPDATE_APK_FILE).delete() }
+        runCatching { File(context.cacheDir, UPDATE_APK_PART_FILE).delete() }
+    }
+
     suspend fun downloadApkToCacheWithProgress(
         context: Context,
         url: String,
-        onProgress: (Float) -> Unit
+        expectedSha256: String = "",
+        minVersionCode: Int = 0,
+        appVersionName: String = "",
+        onProgress: (Float, Long, Long) -> Unit
     ): Result<File> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        runCatching {
-            var currentUrl = url
+        val tempFile = File(context.cacheDir, UPDATE_APK_PART_FILE)
+        val finalFile = File(context.cacheDir, UPDATE_APK_FILE)
+        if (tempFile.exists()) tempFile.delete()
+        try {
+            var currentUrl = url.trim()
             var connection: java.net.HttpURLConnection? = null
-            for (hop in 0..5) {
+            for (hop in 0..6) {
                 val c = (java.net.URL(currentUrl).openConnection() as java.net.HttpURLConnection).apply {
                     connectTimeout = 15_000
                     readTimeout = 60_000
-                    instanceFollowRedirects = true
+                    instanceFollowRedirects = false
+                    setRequestProperty(
+                        "User-Agent",
+                        if (appVersionName.isNotBlank()) "ZagerAndroid/$appVersionName" else "ZagerAndroid"
+                    )
+                    setRequestProperty("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
                 }
                 val code = c.responseCode
-                if (code in 300..399) {
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                     val loc = c.getHeaderField("Location")
                     c.disconnect()
                     if (loc.isNullOrBlank()) error("HTTP $code")
@@ -159,10 +234,8 @@ object FileUtils {
                 val contentType = (conn.contentType ?: "").lowercase(Locale.US)
                 if (contentType.contains("text/html")) error("NOT_APK")
                 val total = conn.contentLengthLong
-                val target = File(context.cacheDir, "zager_update.apk")
-                if (target.exists()) target.delete()
                 conn.inputStream.use { input ->
-                    target.outputStream().use { output ->
+                    tempFile.outputStream().use { output ->
                         val buf = ByteArray(32 * 1024)
                         var copied = 0L
                         var lastReport = 0L
@@ -172,11 +245,11 @@ object FileUtils {
                             output.write(buf, 0, read)
                             copied += read
                             val now = System.currentTimeMillis()
-                            if (total > 0 && now - lastReport >= 100L) {
+                            if (now - lastReport >= 120L) {
                                 lastReport = now
-                                val p = (copied.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                val p = if (total > 0L) (copied.toFloat() / total.toFloat()).coerceIn(0f, 1f) else -1f
                                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                    onProgress(p)
+                                    onProgress(p, copied, total)
                                 }
                             }
                         }
@@ -184,18 +257,44 @@ object FileUtils {
                 }
                 // Verify ZIP/APK magic header (PK)
                 val magic = ByteArray(2)
-                val magicRead = target.inputStream().use { it.read(magic) }
+                val magicRead = tempFile.inputStream().use { it.read(magic) }
                 if (magicRead < 2 || magic[0] != 0x50.toByte() || magic[1] != 0x4B.toByte()) {
-                    target.delete()
+                    tempFile.delete()
                     error("NOT_APK")
                 }
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    onProgress(1f)
+                // Verify optional SHA-256 checksum
+                val cleanSha = expectedSha256.trim().lowercase(Locale.US)
+                if (cleanSha.length == 64) {
+                    val actualSha = sha256Hex(tempFile)
+                    if (actualSha != cleanSha) {
+                        tempFile.delete()
+                        error("CHECKSUM_MISMATCH")
+                    }
                 }
-                target
+                // Verify Android package name and versionCode
+                if (!verifyApkPackage(context, tempFile, minVersionCode)) {
+                    tempFile.delete()
+                    error("INVALID_APK")
+                }
+                if (finalFile.exists()) finalFile.delete()
+                if (!tempFile.renameTo(finalFile)) {
+                    tempFile.copyTo(finalFile, overwrite = true)
+                    tempFile.delete()
+                }
+                val finalSize = finalFile.length()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    onProgress(1f, finalSize, finalSize)
+                }
+                Result.success(finalFile)
             } finally {
                 conn.disconnect()
             }
+        } catch (ce: CancellationException) {
+            tempFile.delete()
+            throw ce
+        } catch (t: Throwable) {
+            tempFile.delete()
+            Result.failure(t)
         }
     }
 

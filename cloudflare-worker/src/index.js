@@ -2075,8 +2075,11 @@ export class ZagerHub extends DurableObject {
       maintenanceMessage: map.maintenance_message || "Máy chủ đang bảo trì, vui lòng quay lại sau.",
       allowRegistration: map.allow_registration !== "0",
       minVersionCode: Number(map.min_version_code || 0) || 0,
+      latestVersionCode: Number(map.latest_version_code || 0) || 0,
+      latestVersionName: map.latest_version_name || "",
       forceUpdate: map.force_update === "1",
       updateUrl: map.update_url || "",
+      updateSha256: map.update_sha256 || "",
       updateMessage: map.update_message || "",
       latestBroadcast
     };
@@ -2630,18 +2633,28 @@ export class ZagerHub extends DurableObject {
         if (body.minVersionCode !== undefined) {
           this.setServerConfigValue("min_version_code", Math.max(0, Math.floor(Number(body.minVersionCode) || 0)));
         }
+        if (body.latestVersionCode !== undefined) {
+          this.setServerConfigValue("latest_version_code", Math.max(0, Math.floor(Number(body.latestVersionCode) || 0)));
+        }
+        if (body.latestVersionName !== undefined) {
+          this.setServerConfigValue("latest_version_name", String(body.latestVersionName || "").trim().slice(0, 40));
+        }
         if (body.forceUpdate !== undefined) {
           this.setServerConfigValue("force_update", body.forceUpdate ? "1" : "0");
         }
         if (body.updateUrl !== undefined) {
           this.setServerConfigValue("update_url", String(body.updateUrl || "").trim().slice(0, 500));
         }
+        if (body.updateSha256 !== undefined) {
+          const rawSha = String(body.updateSha256 || "").trim().toLowerCase();
+          this.setServerConfigValue("update_sha256", /^[0-9a-f]{64}$/.test(rawSha) ? rawSha : "");
+        }
         if (body.updateMessage !== undefined) {
           this.setServerConfigValue("update_message", String(body.updateMessage || "").trim().slice(0, 300));
         }
         const config = this.getServerConfig();
         this.broadcastToAllSockets({ event: "server_config_updated", config });
-        this.logAdminAudit("UPDATE_CONFIG", "config", null, `maint=${config.maintenanceEnabled}, reg=${config.allowRegistration}, minVer=${config.minVersionCode}, forceUpdate=${config.forceUpdate}`, request);
+        this.logAdminAudit("UPDATE_CONFIG", "config", null, `maint=${config.maintenanceEnabled}, reg=${config.allowRegistration}, minVer=${config.minVersionCode}, latestVer=${config.latestVersionCode}, forceUpdate=${config.forceUpdate}`, request);
         return jsonResponse({ ok: true, config });
       }
 

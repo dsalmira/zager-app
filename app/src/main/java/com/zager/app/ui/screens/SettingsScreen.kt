@@ -71,6 +71,7 @@ import com.zager.app.data.UserAccount
 import com.zager.app.data.StoredFileItem
 import com.zager.app.data.DeviceSession
 import com.zager.app.data.BlockedUser
+import com.zager.app.data.ServerAppConfig
 import com.zager.app.util.FileUtils
 import android.graphics.Bitmap
 import com.google.zxing.BarcodeFormat
@@ -110,6 +111,11 @@ fun SettingsScreen(
     blockedUsers: List<BlockedUser>,
     onRefreshBlockedUsers: () -> Unit,
     onUnblockUser: (BlockedUser) -> Unit,
+    currentVersionName: String = "",
+    currentVersionCode: Int = 0,
+    serverConfig: ServerAppConfig? = null,
+    onCheckForUpdate: () -> Unit = {},
+    onOpenUpdateDialog: () -> Unit = {},
     onLogout: () -> Unit
 ) {
     val context = LocalContext.current
@@ -459,6 +465,58 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+
+            val targetVerCode = serverConfig?.let { maxOf(it.minVersionCode, it.latestVersionCode) } ?: 0
+            val hasUpdateAvailable = targetVerCode > currentVersionCode && currentVersionCode > 0
+            val versionLabel = if (currentVersionName.isNotBlank() && currentVersionCode > 0) {
+                "v$currentVersionName (build $currentVersionCode)"
+            } else if (currentVersionCode > 0) {
+                "build $currentVersionCode"
+            } else {
+                "Không rõ phiên bản"
+            }
+            val latestLabel = serverConfig?.latestVersionName?.takeIf { it.isNotBlank() }?.let { "v$it" }
+                ?: if (targetVerCode > 0) "build $targetVerCode" else ""
+            SoftGlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text("Cập nhật ứng dụng", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Phiên bản hiện tại: $versionLabel",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = when {
+                            hasUpdateAvailable && serverConfig?.forceUpdate == true && (serverConfig.minVersionCode > currentVersionCode) ->
+                                "Bắt buộc cập nhật lên $latestLabel"
+                            hasUpdateAvailable ->
+                                "Có phiên bản mới: $latestLabel"
+                            serverConfig != null ->
+                                "Bạn đang dùng phiên bản mới nhất"
+                            else ->
+                                "Chưa kiểm tra thông tin cập nhật từ máy chủ"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (hasUpdateAvailable) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        shape = RoundedCornerShape(12.dp),
+                        onClick = onCheckForUpdate,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Kiểm tra cập nhật") }
+                    if (hasUpdateAvailable && !serverConfig?.updateUrl.isNullOrBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Button(
+                            shape = RoundedCornerShape(12.dp),
+                            onClick = onOpenUpdateDialog,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Cập nhật ngay") }
+                    }
                 }
             }
 

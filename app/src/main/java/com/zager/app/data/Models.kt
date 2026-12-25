@@ -200,8 +200,11 @@ data class ServerAppConfig(
     val maintenanceMessage: String = "",
     val allowRegistration: Boolean = true,
     val minVersionCode: Int = 0,
+    val latestVersionCode: Int = 0,
+    val latestVersionName: String = "",
     val forceUpdate: Boolean = false,
     val updateUrl: String = "",
+    val updateSha256: String = "",
     val updateMessage: String = ""
 )
 

@@ -6,6 +6,21 @@ on:
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      force_update:
+        description: "Set forceUpdate on server config (leave empty to keep current server setting)"
+        required: false
+        type: choice
+        options:
+          - ""
+          - "true"
+          - "false"
+        default: ""
+      update_message:
+        description: "Optional update message shown to Android users"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -21,6 +36,7 @@ jobs:
     outputs:
       version_name: ${{ steps.version.outputs.version_name }}
       version_code: ${{ steps.version.outputs.version_code }}
+      apk_sha256: ${{ steps.apk.outputs.apk_sha256 }}
 
     steps:
       - name: Checkout source code
@@ -53,10 +69,15 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
 
-      - name: Prepare versioned APK
+      - name: Prepare versioned APK & SHA-256
+        id: apk
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk "dist/Zager-v${{ steps.version.outputs.version_name }}.apk"
+          APK_OUT="dist/Zager-v${{ steps.version.outputs.version_name }}.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$APK_OUT"
+          APK_SHA256=$(sha256sum "$APK_OUT" | awk '{print $1}')
+          echo "apk_sha256=${APK_SHA256}" >> "$GITHUB_OUTPUT"
+          echo "Prepared ${APK_OUT} (sha256=${APK_SHA256})"
           ls -lh dist/
 
       - name: Upload Zager APK Artifact
@@ -94,7 +115,7 @@ jobs:
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_IDENTITY="" \
             AD_HOC_CODE_SIGNING_ALLOWED=YES \
             build
 
@@ -149,3 +170,77 @@ jobs:
               --latest \
               --generate-notes
           fi
+
+      - name: Sync server /api/app-config
+        env:
+          ADMIN_SECRET: ${{ secrets.ADMIN_SECRET }}
+          SERVER_URL: ${{ vars.ZAGER_SERVER_URL || 'https://zager-server.24hpage.workers.dev' }}
+          VERSION_NAME: ${{ needs.build.outputs.version_name }}
+          VERSION_CODE: ${{ needs.build.outputs.version_code }}
+          APK_SHA256: ${{ needs.build.outputs.apk_sha256 }}
+          REPO: ${{ github.repository }}
+          FORCE_UPDATE_INPUT: ${{ inputs.force_update }}
+          UPDATE_MESSAGE_INPUT: ${{ inputs.update_message }}
+        run: |
+          if [ -z "$ADMIN_SECRET" ]; then
+            echo "::notice::GitHub secret ADMIN_SECRET is not set; skipping /api/app-config sync. Add ADMIN_SECRET in repo Settings > Secrets and variables > Actions to enable automatic server update sync."
+            exit 0
+          fi
+          node -e '
+            const base = String(process.env.SERVER_URL || "").trim().replace(/\/+$/, "");
+            const versionName = process.env.VERSION_NAME;
+            const versionCode = Number(process.env.VERSION_CODE || 0);
+            const sha256 = String(process.env.APK_SHA256 || "").trim().toLowerCase();
+            const repo = process.env.REPO;
+            const updateUrl = `https://github.com/${repo}/releases/download/V${versionName}/Zager-v${versionName}.apk`;
+            (async () => {
+              const loginResp = await fetch(`${base}/api/admin/login`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ secret: process.env.ADMIN_SECRET })
+              });
+              if (!loginResp.ok) {
+                throw new Error(`Admin login failed with HTTP ${loginResp.status}`);
+              }
+              const loginData = await loginResp.json();
+              if (!loginData.token) throw new Error("Admin login returned no token");
+
+              // Option B: bump both minVersionCode and latestVersionCode to the new release.
+              // Keep current server forceUpdate unless overridden via workflow_dispatch input.
+              const payload = {
+                minVersionCode: versionCode,
+                latestVersionCode: versionCode,
+                latestVersionName: versionName,
+                updateUrl,
+                updateSha256: sha256
+              };
+              if (process.env.FORCE_UPDATE_INPUT === "true") payload.forceUpdate = true;
+              else if (process.env.FORCE_UPDATE_INPUT === "false") payload.forceUpdate = false;
+              const msg = String(process.env.UPDATE_MESSAGE_INPUT || "").trim();
+              if (msg) payload.updateMessage = msg;
+
+              const cfgResp = await fetch(`${base}/api/admin/config`, {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  "Authorization": `Bearer ${loginData.token}`
+                },
+                body: JSON.stringify(payload)
+              });
+              if (!cfgResp.ok) {
+                throw new Error(`Config sync failed with HTTP ${cfgResp.status}`);
+              }
+              const res = await cfgResp.json();
+              console.log("Synced /api/app-config:", JSON.stringify({
+                minVersionCode: res.config?.minVersionCode,
+                latestVersionCode: res.config?.latestVersionCode,
+                latestVersionName: res.config?.latestVersionName,
+                forceUpdate: res.config?.forceUpdate,
+                updateUrl: res.config?.updateUrl,
+                hasSha256: Boolean(res.config?.updateSha256)
+              }));
+            })().catch((e) => {
+              console.error(e.message || e);
+              process.exit(1);
+            });
+          '

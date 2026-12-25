@@ -1350,8 +1350,11 @@ class ZagerApiClient {
         maintenanceMessage = o.optString("maintenanceMessage", ""),
         allowRegistration = o.optBoolean("allowRegistration", true),
         minVersionCode = o.optInt("minVersionCode", 0),
+        latestVersionCode = o.optInt("latestVersionCode", 0),
+        latestVersionName = o.optString("latestVersionName", ""),
         forceUpdate = o.optBoolean("forceUpdate", false),
         updateUrl = o.optString("updateUrl", ""),
+        updateSha256 = o.optString("updateSha256", ""),
         updateMessage = o.optString("updateMessage", "")
     )
 

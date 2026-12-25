@@ -351,14 +351,54 @@ private fun ZagerOnlineApp(
     var transferStatusText by remember { mutableStateOf<String?>(null) }
     var serverConfig by remember { mutableStateOf<ServerAppConfig?>(null) }
     var activeBroadcast by remember { mutableStateOf<SystemBroadcast?>(null) }
-    var dismissedUpdateVersion by remember { mutableIntStateOf(0) }
+    var dismissedUpdateVersion by remember { mutableIntStateOf(prefs.getDismissedUpdateVersion()) }
+    var forceShowUpdateDialog by remember { mutableStateOf(false) }
+    var lastConfigCheckAt by remember { mutableLongStateOf(0L) }
     var dismissedMaintenance by remember { mutableStateOf(false) }
-    val currentVersionCode = remember {
-        runCatching {
-            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+    val currentPackageInfo = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()
+    }
+    val currentVersionCode = remember(currentPackageInfo) {
+        currentPackageInfo?.let { info ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode.toInt()
             else @Suppress("DEPRECATION") info.versionCode
-        }.getOrDefault(8)
+        } ?: 8
+    }
+    val currentVersionName = remember(currentPackageInfo) {
+        currentPackageInfo?.versionName.orEmpty()
+    }
+
+    suspend fun refreshServerConfig(manual: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!manual && now - lastConfigCheckAt < 5 * 60_000L) return
+        lastConfigCheckAt = now
+        api.getAppConfig(ZagerPreferences.DEFAULT_SERVER_URL)
+            .onSuccess { (cfg, latestBc) ->
+                serverConfig = cfg
+                val targetVer = maxOf(cfg.minVersionCode, cfg.latestVersionCode)
+                if (currentVersionCode >= targetVer) {
+                    FileUtils.clearCachedUpdateApk(context)
+                }
+                val sp = context.getSharedPreferences("zager_server_cfg", android.content.Context.MODE_PRIVATE)
+                val seenBcId = sp.getString("last_bc_id", null)
+                if (latestBc != null && latestBc.id.isNotBlank() && latestBc.id != seenBcId) {
+                    activeBroadcast = latestBc
+                    sp.edit().putString("last_bc_id", latestBc.id).apply()
+                }
+                if (manual) {
+                    if (targetVer > currentVersionCode) {
+                        forceShowUpdateDialog = true
+                    } else {
+                        val verText = if (currentVersionName.isNotBlank()) "v$currentVersionName" else "build $currentVersionCode"
+                        Toast.makeText(context, "Bạn đang dùng phiên bản mới nhất ($verText)", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .onFailure { err ->
+                if (manual) {
+                    Toast.makeText(context, "Không thể kiểm tra cập nhật: ${err.message ?: "lỗi kết nối"}", Toast.LENGTH_SHORT).show()
+                }
+            }
     }
 
     var route by remember { mutableStateOf<ZagerRoute>(ZagerRoute.Friends) }
@@ -426,7 +466,12 @@ private fun ZagerOnlineApp(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> ZagerApp.isAppInForeground = true
+                Lifecycle.Event.ON_RESUME -> {
+                    ZagerApp.isAppInForeground = true
+                    if (!restoringSession) {
+                        scope.launch { refreshServerConfig(manual = false) }
+                    }
+                }
                 Lifecycle.Event.ON_PAUSE -> ZagerApp.isAppInForeground = false
                 Lifecycle.Event.ON_STOP -> if (prefs.isAppLockEnabled() && authToken != null) pinLocked = true
                 else -> Unit
@@ -800,15 +845,7 @@ private fun ZagerOnlineApp(
     }
 
     LaunchedEffect(Unit) {
-        api.getAppConfig(ZagerPreferences.DEFAULT_SERVER_URL).onSuccess { (cfg, latestBc) ->
-            serverConfig = cfg
-            val sp = context.getSharedPreferences("zager_server_cfg", android.content.Context.MODE_PRIVATE)
-            val seenBcId = sp.getString("last_bc_id", null)
-            if (latestBc != null && latestBc.id.isNotBlank() && latestBc.id != seenBcId) {
-                activeBroadcast = latestBc
-                sp.edit().putString("last_bc_id", latestBc.id).apply()
-            }
-        }
+        refreshServerConfig(manual = false)
         val savedToken = prefs.getAuthToken()
         if (!savedToken.isNullOrBlank()) {
             api.getMe(ZagerPreferences.DEFAULT_SERVER_URL, savedToken)
@@ -1320,10 +1357,17 @@ private fun ZagerOnlineApp(
                 serverConfig = serverConfig,
                 activeBroadcast = activeBroadcast,
                 currentVersionCode = currentVersionCode,
+                currentVersionName = currentVersionName,
                 dismissedUpdateVersion = dismissedUpdateVersion,
+                forceShowUpdate = forceShowUpdateDialog,
                 dismissedMaintenance = dismissedMaintenance,
                 onDismissBroadcast = { activeBroadcast = null },
-                onDismissUpdate = { dismissedUpdateVersion = it },
+                onDismissUpdate = { ver ->
+                    dismissedUpdateVersion = ver
+                    prefs.setDismissedUpdateVersion(ver)
+                    forceShowUpdateDialog = false
+                },
+                onCloseForcedUpdateDialog = { forceShowUpdateDialog = false },
                 onDismissMaintenance = { dismissedMaintenance = true },
                 onOpenUpdateUrl = { url -> FileUtils.openExternalUrl(context, url) }
             )
@@ -2497,6 +2541,15 @@ private fun ZagerOnlineApp(
                     onApproveQrLogin = { code ->
                         api.approveQrLogin(ZagerPreferences.DEFAULT_SERVER_URL, token, code)
                     },
+                    currentVersionName = currentVersionName,
+                    currentVersionCode = currentVersionCode,
+                    serverConfig = serverConfig,
+                    onCheckForUpdate = {
+                        scope.launch { refreshServerConfig(manual = true) }
+                    },
+                    onOpenUpdateDialog = {
+                        forceShowUpdateDialog = true
+                    },
                     onLogout = {
                         ZagerBackgroundService.stop(context)
                         api.disconnectWebSocket()
@@ -3056,10 +3109,17 @@ private fun ZagerOnlineApp(
             serverConfig = serverConfig,
             activeBroadcast = activeBroadcast,
             currentVersionCode = currentVersionCode,
+            currentVersionName = currentVersionName,
             dismissedUpdateVersion = dismissedUpdateVersion,
+            forceShowUpdate = forceShowUpdateDialog,
             dismissedMaintenance = dismissedMaintenance,
             onDismissBroadcast = { activeBroadcast = null },
-            onDismissUpdate = { dismissedUpdateVersion = it },
+            onDismissUpdate = { ver ->
+                dismissedUpdateVersion = ver
+                prefs.setDismissedUpdateVersion(ver)
+                forceShowUpdateDialog = false
+            },
+            onCloseForcedUpdateDialog = { forceShowUpdateDialog = false },
             onDismissMaintenance = { dismissedMaintenance = true },
             onOpenUpdateUrl = { url -> FileUtils.openExternalUrl(context, url) }
         )
@@ -3071,88 +3131,183 @@ private fun ServerStatusDialogs(
     serverConfig: ServerAppConfig?,
     activeBroadcast: SystemBroadcast?,
     currentVersionCode: Int,
+    currentVersionName: String = "",
     dismissedUpdateVersion: Int,
+    forceShowUpdate: Boolean = false,
     dismissedMaintenance: Boolean,
     onDismissBroadcast: () -> Unit,
     onDismissUpdate: (Int) -> Unit,
+    onCloseForcedUpdateDialog: () -> Unit = {},
     onDismissMaintenance: () -> Unit,
     onOpenUpdateUrl: (String) -> Unit
 ) {
     val cfg = serverConfig
-    if (cfg != null && cfg.minVersionCode > currentVersionCode && (cfg.forceUpdate || dismissedUpdateVersion < cfg.minVersionCode)) {
-        val ctx = androidx.compose.ui.platform.LocalContext.current
+    val targetVersionCode = cfg?.let { maxOf(it.minVersionCode, it.latestVersionCode) } ?: 0
+    val hasUpdate = cfg != null && targetVersionCode > currentVersionCode
+    val isMandatory = cfg != null && cfg.forceUpdate && cfg.minVersionCode > currentVersionCode
+    val shouldShowUpdate = hasUpdate && (isMandatory || dismissedUpdateVersion < targetVersionCode || forceShowUpdate)
+    if (shouldShowUpdate && cfg != null) {
+        val ctx = LocalContext.current
+        val lifecycleOwner = LocalLifecycleOwner.current
         val scope = rememberCoroutineScope()
-        var isDownloading by remember(cfg.updateUrl) { mutableStateOf(false) }
-        var downloadProgress by remember(cfg.updateUrl) { mutableStateOf(0f) }
-        var updateStatus by remember(cfg.updateUrl) { mutableStateOf<String?>(null) }
+        var isDownloading by remember(cfg.updateUrl, targetVersionCode) { mutableStateOf(false) }
+        var downloadProgress by remember(cfg.updateUrl, targetVersionCode) { mutableFloatStateOf(0f) }
+        var downloadedBytes by remember(cfg.updateUrl, targetVersionCode) { mutableLongStateOf(0L) }
+        var totalBytes by remember(cfg.updateUrl, targetVersionCode) { mutableLongStateOf(-1L) }
+        var downloadFailed by remember(cfg.updateUrl, targetVersionCode) { mutableStateOf(false) }
+        var updateStatus by remember(cfg.updateUrl, targetVersionCode) { mutableStateOf<String?>(null) }
+        var cachedApk by remember(cfg.updateUrl, targetVersionCode, cfg.updateSha256) { mutableStateOf<java.io.File?>(null) }
+        var hasInstallPermission by remember { mutableStateOf(FileUtils.canRequestPackageInstalls(ctx)) }
+        var awaitingPermission by remember { mutableStateOf(false) }
+
+        LaunchedEffect(cfg.updateUrl, targetVersionCode, cfg.updateSha256) {
+            cachedApk = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                FileUtils.getCachedValidUpdateApk(ctx, targetVersionCode, cfg.updateSha256)
+            }
+        }
+
+        DisposableEffect(lifecycleOwner) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    val granted = FileUtils.canRequestPackageInstalls(ctx)
+                    hasInstallPermission = granted
+                    if (awaitingPermission && granted) {
+                        awaitingPermission = false
+                        updateStatus = "Đã cấp quyền cài đặt — bấm nút bên dưới để tiếp tục."
+                    }
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+
+        val launchInstall: (java.io.File) -> Unit = { apkFile ->
+            if (!FileUtils.canRequestPackageInstalls(ctx)) {
+                awaitingPermission = true
+                updateStatus = "Vui lòng bật quyền 'Cài đặt ứng dụng không rõ nguồn gốc' cho Zager."
+                FileUtils.openUnknownAppSourcesSettings(ctx)
+            } else {
+                updateStatus = "Đang mở trình cài đặt..."
+                if (!FileUtils.installApk(ctx, apkFile)) {
+                    updateStatus = "Không mở được trình cài đặt. Bạn có thể bấm 'Mở trình duyệt'."
+                }
+            }
+        }
 
         val startDirectUpdate: () -> Unit = {
             if (!FileUtils.canRequestPackageInstalls(ctx)) {
-                updateStatus = "Vui lòng bật quyền 'Cài đặt ứng dụng không rõ nguồn gốc' cho Zager rồi bấm Cập nhật lại."
+                awaitingPermission = true
+                hasInstallPermission = false
+                updateStatus = "Vui lòng bật quyền 'Cài đặt ứng dụng không rõ nguồn gốc' cho Zager rồi quay lại."
                 FileUtils.openUnknownAppSourcesSettings(ctx)
             } else if (!isDownloading) {
                 isDownloading = true
+                downloadFailed = false
                 downloadProgress = 0f
+                downloadedBytes = 0L
+                totalBytes = -1L
                 updateStatus = "Đang tải bản cập nhật..."
                 scope.launch {
-                    val res = FileUtils.downloadApkToCacheWithProgress(ctx, cfg.updateUrl) { p ->
+                    val res = FileUtils.downloadApkToCacheWithProgress(
+                        context = ctx,
+                        url = cfg.updateUrl,
+                        expectedSha256 = cfg.updateSha256,
+                        minVersionCode = targetVersionCode,
+                        appVersionName = currentVersionName
+                    ) { p, copied, total ->
                         downloadProgress = p
+                        downloadedBytes = copied
+                        totalBytes = total
                     }
                     isDownloading = false
                     res.onSuccess { apkFile ->
-                        updateStatus = "Đang mở trình cài đặt..."
-                        if (!FileUtils.installApk(ctx, apkFile)) {
-                            updateStatus = "Không mở được trình cài đặt, đang mở trình duyệt..."
-                            onOpenUpdateUrl(cfg.updateUrl)
-                        }
+                        cachedApk = apkFile
+                        downloadFailed = false
+                        launchInstall(apkFile)
                     }.onFailure { err ->
-                        if (err.message == "NOT_APK") {
-                            updateStatus = "Link không phải tệp .apk trực tiếp, đang mở trình duyệt..."
-                        } else {
-                            updateStatus = "Tải trực tiếp thất bại, đang mở trình duyệt..."
+                        cachedApk = null
+                        downloadFailed = true
+                        updateStatus = when (err.message) {
+                            "NOT_APK" -> "Link tải không trả về tệp .apk trực tiếp."
+                            "CHECKSUM_MISMATCH" -> "Tệp tải về sai mã kiểm tra SHA-256. Vui lòng thử lại."
+                            "INVALID_APK" -> "Gói APK tải về không hợp lệ hoặc sai phiên bản."
+                            else -> "Tải bản cập nhật thất bại (${err.message ?: "lỗi mạng"}). Bạn có thể thử lại hoặc mở trình duyệt."
                         }
-                        onOpenUpdateUrl(cfg.updateUrl)
                     }
                 }
             }
         }
 
+        val targetLabel = cfg.latestVersionName.takeIf { it.isNotBlank() }?.let { "v$it" } ?: "build $targetVersionCode"
         val dialogContent: @Composable () -> Unit = {
             androidx.compose.foundation.layout.Column(
-                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(
-                    androidx.compose.ui.unit.Dp(10f)
-                )
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)
             ) {
                 Text(
                     cfg.updateMessage.ifBlank {
-                        if (cfg.forceUpdate) {
-                            "Phiên bản hiện tại đã cũ. Vui lòng cập nhật lên bản mới (v${cfg.minVersionCode}+) để tiếp tục sử dụng."
+                        if (isMandatory) {
+                            "Phiên bản hiện tại đã cũ. Vui lòng cập nhật lên $targetLabel để tiếp tục sử dụng."
                         } else {
-                            "Máy chủ yêu cầu phiên bản mới hơn (v${cfg.minVersionCode}). Vui lòng cập nhật ứng dụng."
+                            "Đã có phiên bản mới ($targetLabel). Bạn có muốn cập nhật ngay không?"
                         }
                     }
                 )
                 if (isDownloading) {
-                    androidx.compose.material3.LinearProgressIndicator(
-                        progress = { downloadProgress },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text(
-                        text = "Đang tải: ${(downloadProgress * 100).toInt()}%",
-                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall
-                    )
+                    if (downloadProgress >= 0f && totalBytes > 0L) {
+                        androidx.compose.material3.LinearProgressIndicator(
+                            progress = { downloadProgress },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = "Đang tải: ${FileUtils.formatFileSize(downloadedBytes)} / ${FileUtils.formatFileSize(totalBytes)} (${(downloadProgress * 100).toInt()}%)",
+                            style = androidx.compose.material3.MaterialTheme.typography.bodySmall
+                        )
+                    } else {
+                        androidx.compose.material3.LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = "Đang tải: ${FileUtils.formatFileSize(downloadedBytes)}",
+                            style = androidx.compose.material3.MaterialTheme.typography.bodySmall
+                        )
+                    }
                 }
                 if (!updateStatus.isNullOrBlank() && !isDownloading) {
                     Text(
                         text = updateStatus!!,
                         style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                        color = androidx.compose.material3.MaterialTheme.colorScheme.primary
+                        color = if (downloadFailed) androidx.compose.material3.MaterialTheme.colorScheme.error
+                        else androidx.compose.material3.MaterialTheme.colorScheme.primary
                     )
+                }
+                if (!isDownloading && cachedApk != null) {
+                    Text(
+                        text = if (hasInstallPermission) "Đã tải sẵn tệp cập nhật (${FileUtils.formatFileSize(cachedApk!!.length())})."
+                        else "Đã tải sẵn tệp cập nhật. Cần cấp quyền cài nguồn ngoài để cài đặt.",
+                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                        color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (!isDownloading && cfg.updateUrl.isNotBlank() && (downloadFailed || cachedApk != null)) {
+                    TextButton(onClick = { onOpenUpdateUrl(cfg.updateUrl) }) {
+                        Text("Mở bằng trình duyệt")
+                    }
                 }
             }
         }
 
-        if (cfg.forceUpdate) {
+        val confirmLabel = when {
+            isDownloading -> "Đang tải..."
+            cachedApk != null -> "Cài đặt ngay"
+            downloadFailed -> "Thử lại"
+            else -> "Cập nhật ngay"
+        }
+        val onConfirmClick: () -> Unit = {
+            val ready = cachedApk
+            if (ready != null) launchInstall(ready) else startDirectUpdate()
+        }
+
+        if (isMandatory) {
             AlertDialog(
                 onDismissRequest = {},
                 properties = androidx.compose.ui.window.DialogProperties(
@@ -3162,37 +3317,48 @@ private fun ServerStatusDialogs(
                 title = { Text("Bắt buộc cập nhật Zager") },
                 text = dialogContent,
                 confirmButton = {
-                    if (cfg.updateUrl.isNotBlank()) {
-                        Button(enabled = !isDownloading, onClick = startDirectUpdate) {
-                            Text(if (isDownloading) "Đang tải..." else "Cập nhật ngay")
+                    if (cfg.updateUrl.isNotBlank() || cachedApk != null) {
+                        Button(enabled = !isDownloading, onClick = onConfirmClick) {
+                            Text(confirmLabel)
                         }
                     } else {
                         Button(onClick = { (ctx as? android.app.Activity)?.finishAffinity() }) { Text("Thoát app") }
                     }
                 },
                 dismissButton = {
-                    if (cfg.updateUrl.isNotBlank() && !isDownloading) {
+                    if ((cfg.updateUrl.isNotBlank() || cachedApk != null) && !isDownloading) {
                         TextButton(onClick = { (ctx as? android.app.Activity)?.finishAffinity() }) { Text("Thoát app") }
                     }
                 }
             )
         } else {
             AlertDialog(
-                onDismissRequest = { if (!isDownloading) onDismissUpdate(cfg.minVersionCode) },
+                onDismissRequest = {
+                    if (!isDownloading) {
+                        onCloseForcedUpdateDialog()
+                        onDismissUpdate(targetVersionCode)
+                    }
+                },
                 title = { Text("Cập nhật Zager mới") },
                 text = dialogContent,
                 confirmButton = {
-                    if (cfg.updateUrl.isNotBlank()) {
-                        Button(enabled = !isDownloading, onClick = startDirectUpdate) {
-                            Text(if (isDownloading) "Đang tải..." else "Cập nhật ngay")
+                    if (cfg.updateUrl.isNotBlank() || cachedApk != null) {
+                        Button(enabled = !isDownloading, onClick = onConfirmClick) {
+                            Text(confirmLabel)
                         }
                     } else {
-                        Button(onClick = { onDismissUpdate(cfg.minVersionCode) }) { Text("Đã hiểu") }
+                        Button(onClick = {
+                            onCloseForcedUpdateDialog()
+                            onDismissUpdate(targetVersionCode)
+                        }) { Text("Đã hiểu") }
                     }
                 },
                 dismissButton = {
-                    if (cfg.updateUrl.isNotBlank() && !isDownloading) {
-                        TextButton(onClick = { onDismissUpdate(cfg.minVersionCode) }) { Text("Để sau") }
+                    if ((cfg.updateUrl.isNotBlank() || cachedApk != null) && !isDownloading) {
+                        TextButton(onClick = {
+                            onCloseForcedUpdateDialog()
+                            onDismissUpdate(targetVersionCode)
+                        }) { Text("Để sau") }
                     }
                 }
             )
