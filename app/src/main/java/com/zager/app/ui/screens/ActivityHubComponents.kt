@@ -1,11 +1,25 @@
 package com.zager.app.ui.screens
 
+import android.annotation.SuppressLint
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Color as AndroidColor
 import android.graphics.Paint as AndroidPaint
 import android.graphics.Path as AndroidPath
 import android.net.Uri
+import android.util.Log
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
@@ -52,7 +66,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -61,6 +77,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,13 +99,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
+import coil.compose.AsyncImage
 import com.zager.app.data.ActivityLeaderboardResult
 import com.zager.app.data.ActivityWheelPreset
 import com.zager.app.data.MusicTrack
 import com.zager.app.data.parseGameResultCard
+import com.zager.app.util.ActivitySessionStore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -861,6 +881,7 @@ private fun WatchPartyPanel(
         }
     }
 
+    val ctx = LocalContext.current
     if (youtubeId.isNotBlank()) {
         Box(
             modifier = Modifier
@@ -869,14 +890,10 @@ private fun WatchPartyPanel(
                 .clip(RoundedCornerShape(12.dp))
                 .background(Color.Black)
         ) {
-            YouTubeSyncedPlayer(
+            WatchPartyWebPlayer(
                 youtubeId = youtubeId,
                 isPlaying = isPlaying,
-                initialPositionMs = posMs,
-                seekRequest = seekReq,
-                volume = 1f,
-                showMv = true,
-                onTimeUpdate = { _, _ -> },
+                positionMs = posMs,
                 onEnded = { if (canCtl) onAction("next", JSONObject()) },
                 modifier = Modifier.fillMaxSize()
             )
@@ -896,6 +913,15 @@ private fun WatchPartyPanel(
                     Text("Tiếp", fontSize = 11.sp)
                 }
             }
+            OutlinedButton(
+                onClick = {
+                    runCatching {
+                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$youtubeId")))
+                    }
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                modifier = Modifier.height(30.dp)
+            ) { Text("↗ YT", fontSize = 11.sp) }
             if (hostId == currentUserId) {
                 OutlinedButton(onClick = { onAction("toggle_host_only", JSONObject()) }, contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.height(30.dp)) {
                     Text(if (hostOnly) "🔒 Host" else "🔓 Tự do", fontSize = 11.sp)
@@ -1034,13 +1060,267 @@ private fun CaroPanel(
     }
 }
 
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun WatchPartyWebPlayer(
+    youtubeId: String,
+    isPlaying: Boolean,
+    positionMs: Long,
+    onEnded: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ctx = LocalContext.current
+    val latestOnEnded by rememberUpdatedState(onEnded)
+    val latestPlaying by rememberUpdatedState(isPlaying)
+    val latestPosMs by rememberUpdatedState(positionMs)
+
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var playerReady by remember(youtubeId) { mutableStateOf(false) }
+    var loadedVid by remember { mutableStateOf(youtubeId) }
+    var errorCode by remember(youtubeId) { mutableStateOf<Int?>(null) }
+    var customView by remember { mutableStateOf<View?>(null) }
+    var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+
+    val startSec = remember(youtubeId) { (positionMs / 1000L).coerceAtLeast(0L) }
+    val embedBase = "https://zager-server.24hpage.workers.dev/watch-embed"
+    val initialUrl = remember(youtubeId) {
+        "$embedBase?vid=${Uri.encode(youtubeId)}&start=$startSec&play=${if (isPlaying) 1 else 0}"
+    }
+
+    LaunchedEffect(youtubeId, playerReady) {
+        if (!playerReady) {
+            delay(12_000L)
+            if (!playerReady && errorCode == null) {
+                errorCode = -408
+            }
+        }
+    }
+
+    LaunchedEffect(playerReady, youtubeId) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (playerReady && youtubeId.isNotBlank() && loadedVid != youtubeId) {
+            loadedVid = youtubeId
+            val sec = (latestPosMs / 1000.0).coerceAtLeast(0.0)
+            wv.evaluateJavascript("loadVid('$youtubeId',$sec,$latestPlaying);", null)
+        }
+    }
+
+    LaunchedEffect(playerReady, isPlaying) {
+        if (playerReady) {
+            webViewRef?.evaluateJavascript("setPlay($isPlaying);", null)
+        }
+    }
+
+    Box(modifier = modifier.background(Color.Black)) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { context ->
+                WebView(context).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    setBackgroundColor(AndroidColor.BLACK)
+                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.databaseEnabled = true
+                    settings.javaScriptCanOpenWindowsAutomatically = true
+                    settings.mediaPlaybackRequiresUserGesture = false
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                    settings.loadWithOverviewMode = true
+                    settings.useWideViewPort = true
+                    // Remove "; wv" token so YouTube doesn't serve a restricted/blank embedded view
+                    settings.userAgentString = settings.userAgentString.replace("; wv", "")
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                            customView = view
+                            customViewCallback = callback
+                        }
+
+                        override fun onHideCustomView() {
+                            customView = null
+                            customViewCallback?.onCustomViewHidden()
+                            customViewCallback = null
+                        }
+                    }
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                            val url = request?.url ?: return false
+                            val host = url.host.orEmpty()
+                            if (host.contains("zager-server.24hpage.workers.dev") ||
+                                host.contains("youtube.com") ||
+                                host.contains("youtube-nocookie.com") ||
+                                host.contains("googlevideo.com") ||
+                                host.contains("ytimg.com")
+                            ) {
+                                return false
+                            }
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url)) }
+                            return true
+                        }
+
+                        override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                            if (request?.isForMainFrame == true) {
+                                Log.w("ZagerWP", "MainFrame Err ${error?.errorCode}: ${error?.description}")
+                                post { errorCode = error?.errorCode ?: -1 }
+                            }
+                        }
+                    }
+                    addJavascriptInterface(
+                        object {
+                            @JavascriptInterface
+                            fun onReady() {
+                                post {
+                                    playerReady = true
+                                    errorCode = null
+                                }
+                            }
+
+                            @JavascriptInterface
+                            fun onState(state: Int) {
+                                if (state == 1) post { playerReady = true; errorCode = null }
+                            }
+
+                            @JavascriptInterface
+                            fun onTime(posMs: Long, durMs: Long) {}
+
+                            @JavascriptInterface
+                            fun onEnded() {
+                                post { latestOnEnded() }
+                            }
+
+                            @JavascriptInterface
+                            fun onError(code: Int) {
+                                Log.e("ZagerWP", "YT error=$code vid=$loadedVid")
+                                post { errorCode = code }
+                            }
+                        },
+                        "ZagerWP"
+                    )
+                    onResume()
+                    resumeTimers()
+                    loadUrl(initialUrl)
+                    webViewRef = this
+                }
+            },
+            update = { wv ->
+                wv.onResume()
+                wv.resumeTimers()
+            }
+        )
+
+        if (!playerReady && errorCode == null) {
+            AsyncImage(
+                model = "https://i.ytimg.com/vi/$youtubeId/hqdefault.jpg",
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop
+            )
+            Box(
+                modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(color = Color(0xFF22D3EE), modifier = Modifier.size(30.dp))
+            }
+        }
+
+        val err = errorCode
+        if (err != null) {
+            val reason = when (err) {
+                101, 150 -> "Chủ kênh chặn phát nhúng — mở trực tiếp trên YouTube"
+                153 -> "YouTube từ chối nhúng (lỗi 153) — mở trên YouTube"
+                100 -> "Video không tồn tại hoặc đã bị ẩn"
+                2 -> "Link / ID YouTube không hợp lệ"
+                -408 -> "Tải video quá lâu — kiểm tra mạng hoặc mở trên YouTube"
+                else -> "Không phát được trong ứng dụng (mã $err)"
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xE60B1120))
+                    .padding(14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(reason, color = Color.White, fontSize = 12.sp, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            runCatching {
+                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$youtubeId")))
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) { Text("Mở YouTube", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Bold) }
+                    OutlinedButton(
+                        onClick = {
+                            errorCode = null
+                            playerReady = false
+                            webViewRef?.loadUrl("$embedBase?vid=${Uri.encode(youtubeId)}&start=$startSec&play=${if (latestPlaying) 1 else 0}")
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) { Text("Thử lại", fontSize = 12.sp) }
+                }
+            }
+        }
+    }
+
+    val fsView = customView
+    if (fsView != null) {
+        Dialog(
+            onDismissRequest = {
+                customView = null
+                customViewCallback?.onCustomViewHidden()
+                customViewCallback = null
+            },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize().background(Color.Black),
+                factory = { ctxFs ->
+                    FrameLayout(ctxFs).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        (fsView.parent as? ViewGroup)?.removeView(fsView)
+                        addView(fsView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                    }
+                }
+            )
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            customViewCallback?.onCustomViewHidden()
+            customView = null
+            customViewCallback = null
+            webViewRef?.apply {
+                stopLoading()
+                loadUrl("about:blank")
+                destroy()
+            }
+            webViewRef = null
+        }
+    }
+}
+
 @Composable
 private fun CountdownBar(deadlineMs: Long, totalMs: Long, onTimeout: () -> Unit) {
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val clockOffset by ActivitySessionStore.serverClockOffsetMs.collectAsState()
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis() + clockOffset) }
     var fired by remember(deadlineMs) { mutableStateOf(false) }
-    LaunchedEffect(deadlineMs) {
+    LaunchedEffect(deadlineMs, clockOffset) {
         while (deadlineMs > 0L) {
-            nowMs = System.currentTimeMillis()
+            nowMs = System.currentTimeMillis() + clockOffset
             if (nowMs >= deadlineMs) {
                 if (!fired) {
                     fired = true
@@ -1358,11 +1638,16 @@ private fun TriviaPanel(
     val answersObj = room.optJSONObject("answers") ?: JSONObject()
     val scoresObj = room.optJSONObject("scores") ?: JSONObject()
     val playersArr = room.optJSONArray("players") ?: JSONArray()
-    val hasAnswered = answersObj.has(currentUserId)
-    val myPick = answersObj.optInt(currentUserId, -1)
     val curIdx = room.optInt("currentIndex", 0)
     val totalQ = room.optInt("totalQuestions", 5)
     val deadline = room.optLong("questionDeadline", 0L)
+    var localPick by remember(curIdx, deadline) { mutableStateOf<Int?>(null) }
+    val serverHasAnswered = answersObj.has(currentUserId)
+    val serverMyPick = if (serverHasAnswered) answersObj.optInt(currentUserId, -1) else -1
+    val effectivePick = if (serverMyPick >= 0) serverMyPick else (localPick ?: -1)
+    val hasAnswered = serverHasAnswered || localPick != null
+    val answeredCount = room.optInt("answeredCount", answersObj.length())
+    val totalPlayers = playersArr.length().coerceAtLeast(1)
 
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Text("${qObj?.optString("cat") ?: room.optString("category")} · Câu ${(curIdx + 1).coerceAtMost(totalQ)}/$totalQ", color = Color(0xFF94A3B8), fontSize = 11.sp)
@@ -1396,39 +1681,93 @@ private fun TriviaPanel(
         val correctAns = qObj.optInt("answer", -1)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             for (i in 0 until opts.length()) {
+                val isPicked = i == effectivePick
+                val isCorrect = i == correctAns
                 val bg = when {
-                    status == "reveal" && i == correctAns -> Color(0xFF16A34A).copy(alpha = 0.35f)
-                    status == "reveal" && i == myPick -> Color(0xFFE11D48).copy(alpha = 0.35f)
-                    i == myPick -> Color(0xFF0E7490).copy(alpha = 0.45f)
+                    status == "reveal" && isCorrect -> Color(0xFF16A34A).copy(alpha = 0.38f)
+                    status == "reveal" && isPicked -> Color(0xFFE11D48).copy(alpha = 0.38f)
+                    isPicked -> Color(0xFF0E7490).copy(alpha = 0.55f)
                     else -> Color(0xFF1E293B)
                 }
                 val brd = when {
-                    status == "reveal" && i == correctAns -> Color(0xFF22C55E)
-                    status == "reveal" && i == myPick -> Color(0xFFF43F5E)
-                    i == myPick -> Color(0xFF22D3EE)
+                    status == "reveal" && isCorrect -> Color(0xFF22C55E)
+                    status == "reveal" && isPicked -> Color(0xFFF43F5E)
+                    isPicked -> Color(0xFF22D3EE)
                     else -> Color(0xFF334155)
+                }
+                val badge = when {
+                    status == "reveal" && isCorrect -> "✓"
+                    status == "reveal" && isPicked -> "✕"
+                    isPicked -> "✓ Đã chọn"
+                    else -> ""
                 }
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = bg,
-                    border = BorderStroke(1.dp, brd),
+                    border = BorderStroke(if (isPicked || (status == "reveal" && isCorrect)) 1.5.dp else 1.dp, brd),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
                         .clickable(enabled = status == "question" && !hasAnswered) {
+                            localPick = i
                             onAction("answer", JSONObject().put("optionIndex", i))
                         }
                 ) {
-                    Text(
-                        "${"ABCD"[i]}. ${opts.optString(i)}",
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            "${"ABCD"[i]}. ${opts.optString(i)}",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = if (isPicked) FontWeight.Bold else FontWeight.Normal,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (badge.isNotEmpty()) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                badge,
+                                color = when {
+                                    status == "reveal" && isCorrect -> Color(0xFF4ADE80)
+                                    status == "reveal" && isPicked -> Color(0xFFFDA4AF)
+                                    else -> Color(0xFF22D3EE)
+                                },
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             }
         }
+        if (status == "question" && hasAnswered) {
+            Text(
+                text = if (effectivePick in 0..3) {
+                    "✓ Bạn đã chọn ${"ABCD"[effectivePick]} — đang chờ đối thủ ($answeredCount/$totalPlayers)..."
+                } else {
+                    "✓ Đã ghi nhận câu trả lời — đang chờ đối thủ ($answeredCount/$totalPlayers)..."
+                },
+                color = Color(0xFF22D3EE),
+                fontSize = 12.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
         if (status == "reveal") {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            val resultMsg = when {
+                effectivePick == correctAns && correctAns >= 0 -> "🎉 Chính xác!"
+                effectivePick in 0..3 && correctAns in 0..3 -> "❌ Chưa đúng — đáp án là ${"ABCD"[correctAns]}"
+                else -> "Hết giờ!"
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    resultMsg,
+                    color = if (effectivePick == correctAns && correctAns >= 0) Color(0xFF4ADE80) else Color(0xFFFBBF24),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp
+                )
                 Button(onClick = { onAction("next", JSONObject()) }) {
                     Text(if (curIdx + 1 >= totalQ) "Xem kết quả" else "Câu tiếp →")
                 }

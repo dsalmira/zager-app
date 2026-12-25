@@ -372,7 +372,12 @@ function projectRoomForUser(hub, room, userId) {
       currentIndex: room.currentIndex,
       totalQuestions: room.questions?.length || 0,
       questionDeadline: room.questionDeadline || 0,
-      answers: showAns ? room.currentAnswers : Object.fromEntries(Object.keys(room.currentAnswers || {}).map((k) => [k, -1])),
+      answers: showAns
+        ? room.currentAnswers
+        : Object.fromEntries(
+            Object.entries(room.currentAnswers || {}).map(([k, v]) => [k, k === userId ? v : -1])
+          ),
+      answeredCount: Object.keys(room.currentAnswers || {}).length,
       question: q ? {
         cat: q.cat,
         q: q.q,

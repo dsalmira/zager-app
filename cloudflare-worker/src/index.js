@@ -236,6 +236,129 @@ export default {
         }
       });
     }
+    if (request.method === "GET" && reqUrl.pathname === "/watch-embed") {
+      const rawVid = String(reqUrl.searchParams.get("vid") || "").trim();
+      const vid = /^[a-zA-Z0-9_-]{11}$/.test(rawVid) ? rawVid : "";
+      const startSec = Math.max(0, Math.min(86400, Math.floor(Number(reqUrl.searchParams.get("start") || 0) || 0)));
+      const play = reqUrl.searchParams.get("play") === "0" ? 0 : 1;
+      const origin = reqUrl.origin;
+      const html = `<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<meta name="referrer" content="strict-origin-when-cross-origin" />
+<style>
+  *{box-sizing:border-box}
+  html,body,#player{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;font-family:system-ui,-apple-system,sans-serif;color:#f1f5f9}
+  #err{display:none;position:fixed;inset:0;background:rgba(11,15,25,.95);padding:16px;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:10px}
+  #err a{display:inline-block;padding:8px 14px;border-radius:999px;background:#ef4444;color:#fff;text-decoration:none;font-weight:700;font-size:13px}
+</style>
+</head>
+<body>
+<div id="player"></div>
+<div id="err"><div id="err-msg">Không phát được video này</div><a id="err-link" href="https://www.youtube.com/watch?v=${vid}" target="_blank" rel="noopener">Mở trên YouTube</a></div>
+<script>
+  var CUR_VID=${JSON.stringify(vid)};
+  var CUR_START=${startSec};
+  var CUR_PLAY=${play};
+  var ORIGIN=${JSON.stringify(origin)};
+  var player=null,ready=false,pending=null,timer=null;
+  function notify(fn,a,b){try{if(window.ZagerWP&&typeof window.ZagerWP[fn]==='function'){if(b!==undefined)window.ZagerWP[fn](a,b);else if(a!==undefined)window.ZagerWP[fn](a);else window.ZagerWP[fn]();}}catch(e){}}
+  function showErr(code){
+    var m='Không phát được video (mã '+code+')';
+    if(code===101||code===150)m='Chủ kênh chặn phát nhúng — hãy mở trên YouTube hoặc chọn video khác';
+    else if(code===153)m='YouTube từ chối nhúng (lỗi 153) — mở trực tiếp trên YouTube';
+    else if(code===100)m='Video không tồn tại hoặc đang ẩn';
+    else if(code===2)m='ID video không hợp lệ';
+    document.getElementById('err-msg').textContent=m;
+    document.getElementById('err-link').href='https://www.youtube.com/watch?v='+encodeURIComponent(CUR_VID);
+    document.getElementById('err').style.display='flex';
+    notify('onError',Number(code||-1));
+  }
+  function hideErr(){document.getElementById('err').style.display='none';}
+  function loadVid(id,sec,auto){
+    if(!id)return;
+    CUR_VID=id;
+    hideErr();
+    if(!ready||!player){pending={id:id,sec:sec||0,auto:auto?1:0};return;}
+    try{
+      if(auto)player.loadVideoById({videoId:id,startSeconds:Math.max(0,sec||0)});
+      else player.cueVideoById({videoId:id,startSeconds:Math.max(0,sec||0)});
+    }catch(e){showErr(-2);}
+  }
+  function setPlay(p){
+    if(!ready||!player)return;
+    try{if(p)player.playVideo();else player.pauseVideo();}catch(e){}
+  }
+  function seekMs(ms){
+    if(!ready||!player)return;
+    try{player.seekTo(Math.max(0,(ms||0)/1000),true);}catch(e){}
+  }
+  function setVol(v){
+    if(!ready||!player)return;
+    try{if(player.unMute)player.unMute();if(player.setVolume)player.setVolume(Math.round(Math.max(0,Math.min(1,v))*100));}catch(e){}
+  }
+  function onYouTubeIframeAPIReady(){
+    if(!CUR_VID){showErr(2);return;}
+    try{
+      player=new YT.Player('player',{
+        width:'100%',
+        height:'100%',
+        videoId:CUR_VID,
+        host:'https://www.youtube.com',
+        playerVars:{
+          autoplay:CUR_PLAY,
+          playsinline:1,
+          controls:1,
+          rel:0,
+          modestbranding:1,
+          fs:1,
+          start:CUR_START,
+          enablejsapi:1,
+          origin:ORIGIN,
+          widget_referrer:ORIGIN
+        },
+        events:{
+          onReady:function(){
+            ready=true;
+            hideErr();
+            notify('onReady');
+            if(pending){var x=pending;pending=null;loadVid(x.id,x.sec,x.auto);}
+            else if(CUR_PLAY===1){try{player.playVideo();}catch(e){}}
+            if(timer)clearInterval(timer);
+            timer=setInterval(function(){
+              if(!ready||!player)return;
+              try{
+                var c=Math.max(0,Math.round((player.getCurrentTime()||0)*1000));
+                var d=Math.max(0,Math.round((player.getDuration()||0)*1000));
+                notify('onTime',c,d);
+              }catch(e){}
+            },1000);
+          },
+          onStateChange:function(ev){
+            notify('onState',Number(ev.data));
+            if(ev.data===0)notify('onEnded');
+          },
+          onError:function(ev){showErr(Number(ev&&ev.data||-1));}
+        }
+      });
+    }catch(e){showErr(-99);}
+  }
+</script>
+<script src="https://www.youtube.com/iframe_api" onerror="showErr(-3)"></script>
+</body>
+</html>`;
+      return new Response(html, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Referrer-Policy": "strict-origin-when-cross-origin",
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "public, max-age=300"
+        }
+      });
+    }
     if (request.method === "GET" && reqUrl.pathname === "/api/diag") {
       return jsonResponse({
         ok: true,

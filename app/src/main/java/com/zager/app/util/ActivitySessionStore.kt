@@ -16,6 +16,9 @@ object ActivitySessionStore {
     private val _roomsByKey = MutableStateFlow<Map<String, Map<String, JSONObject>>>(emptyMap())
     val roomsByKey: StateFlow<Map<String, Map<String, JSONObject>>> = _roomsByKey.asStateFlow()
 
+    private val _serverClockOffsetMs = MutableStateFlow(0L)
+    val serverClockOffsetMs: StateFlow<Long> = _serverClockOffsetMs.asStateFlow()
+
     private val _watchReactions = MutableStateFlow<List<Pair<Long, String>>>(emptyList())
     val watchReactions: StateFlow<List<Pair<Long, String>>> = _watchReactions.asStateFlow()
 
@@ -55,6 +58,9 @@ object ActivitySessionStore {
     }
 
     fun handleWsEvent(event: RealtimeEvent.ActivityEvent) {
+        if (event.sentAt > 0L) {
+            _serverClockOffsetMs.value = event.sentAt - System.currentTimeMillis()
+        }
         val roomKey = event.roomKey
         if (roomKey.isBlank()) return
         when (event.action) {
@@ -173,7 +179,7 @@ object ActivitySessionStore {
         activity: String,
         action: String,
         extras: JSONObject = JSONObject()
-    ) {
+    ): Boolean {
         val payload = JSONObject(extras.toString()).apply {
             put("type", "activity")
             put("activity", activity)
@@ -182,6 +188,10 @@ object ActivitySessionStore {
             if (!groupId.isNullOrBlank()) put("groupId", groupId)
             if (!friendId.isNullOrBlank()) put("toUserId", friendId)
         }
-        api.sendWsPayload(payload)
+        val ok = api.sendWsPayload(payload)
+        if (!ok) {
+            _errors.tryEmit("Chưa kết nối tới máy chủ — đang thử kết nối lại...")
+        }
+        return ok
     }
 }

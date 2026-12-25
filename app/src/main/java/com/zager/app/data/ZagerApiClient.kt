@@ -85,7 +85,8 @@ sealed interface RealtimeEvent {
         val stateJson: String? = null,
         val strokesJson: String? = null,
         val emoji: String? = null,
-        val error: String? = null
+        val error: String? = null,
+        val sentAt: Long = 0L
     ) : RealtimeEvent
 }
 
@@ -1300,7 +1301,8 @@ class ZagerApiClient {
                                     stateJson = json.optJSONObject("state")?.toString(),
                                     strokesJson = json.optJSONArray("strokes")?.toString(),
                                     emoji = json.optString("emoji").takeIf { it.isNotBlank() },
-                                    error = json.optString("error").takeIf { it.isNotBlank() }
+                                    error = json.optString("error").takeIf { it.isNotBlank() },
+                                    sentAt = json.optLong("sentAt", 0L)
                                 )
                             )
                         }
@@ -1353,8 +1355,8 @@ class ZagerApiClient {
         old?.close(1000, "Logout")
     }
 
-    fun sendWsPayload(json: JSONObject) {
-        webSocket?.send(json.toString())
+    fun sendWsPayload(json: JSONObject): Boolean {
+        return webSocket?.send(json.toString()) == true
     }
 
     suspend fun getAppConfig(baseUrl: String): Result<Pair<ServerAppConfig, SystemBroadcast?>> = withContext(Dispatchers.IO) {
