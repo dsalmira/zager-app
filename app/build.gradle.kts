@@ -13,11 +13,29 @@ android {
         applicationId = "com.zager.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 48
-        versionName = "12.0.3"
+        versionCode = 49
+        versionName = "12.0.4"
 
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            val ksPath = System.getenv("KEYSTORE_PATH")
+            val ksPass = System.getenv("KEYSTORE_PASSWORD")
+            val keyAliasEnv = System.getenv("KEY_ALIAS")
+            val keyPass = System.getenv("KEY_PASSWORD")
+            if (!ksPath.isNullOrBlank() && !ksPass.isNullOrBlank() && !keyAliasEnv.isNullOrBlank() && !keyPass.isNullOrBlank()) {
+                val ksFile = file(ksPath)
+                if (ksFile.exists()) {
+                    storeFile = ksFile
+                    storePassword = ksPass
+                    keyAlias = keyAliasEnv
+                    keyPassword = keyPass
+                }
+            }
         }
     }
 

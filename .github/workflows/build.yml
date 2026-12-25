@@ -66,7 +66,28 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Decode persistent signing keystore
+        if: github.event_name != 'pull_request'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "::error::Missing persistent Android signing keystore secrets!"
+            exit 1
+          fi
+          KS_PATH="${RUNNER_TEMP}/zager-signing.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$KS_PATH"
+          echo "KEYSTORE_PATH=${KS_PATH}" >> "$GITHUB_ENV"
+          echo "Decoded keystore ($(wc -c < "$KS_PATH") bytes)"
+
       - name: Build Debug APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Prepare versioned APK & SHA-256
@@ -80,12 +101,26 @@ jobs:
           echo "Prepared ${APK_OUT} (sha256=${APK_SHA256})"
           ls -lh dist/
 
+      - name: Verify APK signing certificate fingerprint
+        run: |
+          APK_OUT="dist/Zager-v${{ steps.version.outputs.version_name }}.apk"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$APK_OUT" | grep -E "Signer #1 certificate (DN|SHA-256)"
+          else
+            keytool -printcert -jarfile "$APK_OUT" | grep -E "Owner:|SHA256:"
+          fi
+
       - name: Upload Zager APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Zager-debug-apk
           path: dist/Zager-v${{ steps.version.outputs.version_name }}.apk
           if-no-files-found: error
+
+      - name: Clean up signing keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/zager-signing.jks"
 
   build-ios:
     name: Build Unsigned iOS IPA
