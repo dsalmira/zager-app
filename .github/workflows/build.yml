@@ -113,7 +113,7 @@ jobs:
           fi
           CERT_OUT=$("$APKSIGNER" verify --print-certs "$APK_OUT")
           echo "$CERT_OUT"
-          ACTUAL_SHA=$(echo "$CERT_OUT" | grep -iE "Signer #1 certificate SHA-256 digest:" | awk '{print tolower($NF)}' | tr -d ':')
+          ACTUAL_SHA=$(echo "$CERT_OUT" | grep -iE "certificate SHA-256 digest:" | head -n1 | awk '{print tolower($NF)}' | tr -d ':')
           EXPECTED_SHA="2fbb958ff62f49aba15d51e4edca7e4b10fb23867016295b55529e399d3800e4"
           if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
             echo "::error::APK signing cert mismatch! expected=$EXPECTED_SHA actual=$ACTUAL_SHA"
