@@ -806,7 +806,6 @@ private fun renderStrokesToBitmap(strokes: JSONArray, width: Int, height: Int): 
 }
 
 @Composable
-@Composable
 private fun WatchPartyPanel(
     room: JSONObject,
     currentUserId: String,
