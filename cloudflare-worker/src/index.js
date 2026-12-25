@@ -263,8 +263,22 @@ export default {
   var CUR_START=${startSec};
   var CUR_PLAY=${play};
   var ORIGIN=${JSON.stringify(origin)};
-  var player=null,ready=false,pending=null,timer=null;
-  function notify(fn,a,b){try{if(window.ZagerWP&&typeof window.ZagerWP[fn]==='function'){if(b!==undefined)window.ZagerWP[fn](a,b);else if(a!==undefined)window.ZagerWP[fn](a);else window.ZagerWP[fn]();}}catch(e){}}
+  var player=null,ready=false,pending=null,timer=null,lastPosSec=0,lastTickWall=0,suppressEchoUntil=0,lastStateCode=-1;
+  function notify(fn,a,b,c){
+    try{
+      if(window.ZagerWP&&typeof window.ZagerWP[fn]==='function'){
+        if(c!==undefined)window.ZagerWP[fn](a,b,c);
+        else if(b!==undefined)window.ZagerWP[fn](a,b);
+        else if(a!==undefined)window.ZagerWP[fn](a);
+        else window.ZagerWP[fn]();
+      }
+    }catch(e){}
+    try{
+      if(window.parent&&window.parent!==window){
+        window.parent.postMessage({source:'ZagerWP',event:fn,a:a,b:b,c:c},'*');
+      }
+    }catch(e){}
+  }
   function showErr(code){
     var m='Không phát được video (mã '+code+')';
     if(code===101||code===150)m='Chủ kênh chặn phát nhúng — hãy mở trên YouTube hoặc chọn video khác';
@@ -277,28 +291,54 @@ export default {
     notify('onError',Number(code||-1));
   }
   function hideErr(){document.getElementById('err').style.display='none';}
-  function loadVid(id,sec,auto){
+  function guardEcho(ms){suppressEchoUntil=Date.now()+(ms||2200);}
+  function loadVid(id,sec,auto,rate){
     if(!id)return;
     CUR_VID=id;
     hideErr();
-    if(!ready||!player){pending={id:id,sec:sec||0,auto:auto?1:0};return;}
+    guardEcho(3000);
+    if(!ready||!player){pending={id:id,sec:sec||0,auto:auto?1:0,rate:rate||1};return;}
     try{
-      if(auto)player.loadVideoById({videoId:id,startSeconds:Math.max(0,sec||0)});
-      else player.cueVideoById({videoId:id,startSeconds:Math.max(0,sec||0)});
+      lastPosSec=Math.max(0,sec||0);
+      lastTickWall=Date.now();
+      if(auto)player.loadVideoById({videoId:id,startSeconds:lastPosSec});
+      else player.cueVideoById({videoId:id,startSeconds:lastPosSec});
+      if(rate&&player.setPlaybackRate)player.setPlaybackRate(Number(rate));
     }catch(e){showErr(-2);}
   }
   function setPlay(p){
     if(!ready||!player)return;
+    guardEcho(2200);
     try{if(p)player.playVideo();else player.pauseVideo();}catch(e){}
   }
   function seekMs(ms){
     if(!ready||!player)return;
-    try{player.seekTo(Math.max(0,(ms||0)/1000),true);}catch(e){}
+    guardEcho(2200);
+    try{
+      var s=Math.max(0,(ms||0)/1000);
+      lastPosSec=s;
+      lastTickWall=Date.now();
+      player.seekTo(s,true);
+    }catch(e){}
+  }
+  function setRate(r){
+    if(!ready||!player)return;
+    guardEcho(1800);
+    try{if(player.setPlaybackRate)player.setPlaybackRate(Number(r)||1);}catch(e){}
   }
   function setVol(v){
     if(!ready||!player)return;
     try{if(player.unMute)player.unMute();if(player.setVolume)player.setVolume(Math.round(Math.max(0,Math.min(1,v))*100));}catch(e){}
   }
+  window.addEventListener('message',function(ev){
+    var d=ev&&ev.data;
+    if(!d||d.target!=='ZagerWP')return;
+    if(d.cmd==='loadVid')loadVid(d.vid,d.sec,d.auto,d.rate);
+    else if(d.cmd==='setPlay')setPlay(Boolean(d.play));
+    else if(d.cmd==='seekMs')seekMs(Number(d.ms||0));
+    else if(d.cmd==='setRate')setRate(Number(d.rate||1));
+    else if(d.cmd==='setVol')setVol(Number(d.vol||1));
+  });
   function onYouTubeIframeAPIReady(){
     if(!CUR_VID){showErr(2);return;}
     try{
@@ -323,22 +363,54 @@ export default {
           onReady:function(){
             ready=true;
             hideErr();
+            lastPosSec=CUR_START;
+            lastTickWall=Date.now();
             notify('onReady');
-            if(pending){var x=pending;pending=null;loadVid(x.id,x.sec,x.auto);}
+            if(pending){var x=pending;pending=null;loadVid(x.id,x.sec,x.auto,x.rate);}
             else if(CUR_PLAY===1){try{player.playVideo();}catch(e){}}
             if(timer)clearInterval(timer);
             timer=setInterval(function(){
               if(!ready||!player)return;
               try{
-                var c=Math.max(0,Math.round((player.getCurrentTime()||0)*1000));
-                var d=Math.max(0,Math.round((player.getDuration()||0)*1000));
-                notify('onTime',c,d);
+                var cur=Math.max(0,player.getCurrentTime()||0);
+                var dur=Math.max(0,player.getDuration()||0);
+                var now=Date.now();
+                var rate=(player.getPlaybackRate&&player.getPlaybackRate())||1;
+                var wallDelta=lastTickWall>0?(now-lastTickWall)/1000:0;
+                var st=(player.getPlayerState&&player.getPlayerState());
+                if(now>suppressEchoUntil&&lastTickWall>0&&wallDelta<3){
+                  var expected=lastPosSec+(st===1?wallDelta*rate:0);
+                  if(Math.abs(cur-expected)>2.4){
+                    notify('onSeek',Math.round(cur*1000));
+                  }
+                }
+                lastPosSec=cur;
+                lastTickWall=now;
+                notify('onTime',Math.round(cur*1000),Math.round(dur*1000));
               }catch(e){}
-            },1000);
+            },600);
           },
           onStateChange:function(ev){
-            notify('onState',Number(ev.data));
-            if(ev.data===0)notify('onEnded');
+            var s=Number(ev.data);
+            var pos=0,dur=0;
+            try{pos=Math.max(0,Math.round((player.getCurrentTime()||0)*1000));dur=Math.max(0,Math.round((player.getDuration()||0)*1000));}catch(e){}
+            var isEcho=Date.now()<suppressEchoUntil;
+            if(s!==lastStateCode){
+              lastStateCode=s;
+              if(s===1||s===2){
+                notify('onState',isEcho?-s:s,pos,dur);
+              }else{
+                notify('onState',s,pos,dur);
+              }
+            }
+            if(s===0)notify('onEnded');
+          },
+          onPlaybackRateChange:function(ev){
+            if(Date.now()<suppressEchoUntil)return;
+            try{
+              var pos=Math.max(0,Math.round((player.getCurrentTime()||0)*1000));
+              notify('onRate',Number(ev.data||1),pos);
+            }catch(e){}
           },
           onError:function(ev){showErr(Number(ev&&ev.data||-1));}
         }

@@ -30,7 +30,7 @@ object ActivitySessionStore {
             ActivityWheelPreset("food", "🍜 Hôm nay ăn gì?", listOf("Phở bò", "Bún chả", "Cơm tấm", "Bánh mì", "Mì cay", "Trà sữa + đồ vặt", "Lẩu nướng", "Sushi")),
             ActivityWheelPreset("weekend", "🎉 Đi đâu cuối tuần?", listOf("Cà phê chill", "Xem phim", "Đi ăn lẩu", "Ở nhà chơi game", "Dạo phố / hồ", "Đi bowling", "Karaoke", "Ngủ nướng")),
             ActivityWheelPreset("chore", "🧹 Ai làm việc nhà?", listOf("Người A", "Người B", "Người C", "Cả nhóm cùng làm", "Miễn 1 lượt", "Quay lại lần nữa")),
-            ActivityWheelPreset("game", "🎮 Chơi gì bây giờ?", listOf("Caro", "Nối từ", "Vẽ đoán chữ", "Trivia đố vui", "Vẽ chung", "Xem chung YouTube"))
+            ActivityWheelPreset("game", "🎮 Chơi gì bây giờ?", listOf("Cờ Caro", "Trivia đố vui", "Vẽ chung", "Xem chung YouTube"))
         )
     )
     val presets: StateFlow<List<ActivityWheelPreset>> = _presets.asStateFlow()

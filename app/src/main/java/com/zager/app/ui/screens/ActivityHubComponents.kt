@@ -62,6 +62,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -116,6 +118,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.min
@@ -126,13 +129,21 @@ data class ActivityMetaItem(val id: String, val icon: String, val name: String, 
 
 val ZAGER_ACTIVITIES = listOf(
     ActivityMetaItem("draw", "🎨", "Vẽ chung", "Bảng vẽ realtime, xuất PNG gửi chat"),
-    ActivityMetaItem("watch", "🎬", "Xem chung", "YouTube đồng bộ + thả cảm xúc bay"),
+    ActivityMetaItem("watch", "🎬", "Xem chung", "YouTube đồng bộ 2 chiều, tốc độ & hàng đợi"),
     ActivityMetaItem("caro", "⭕", "Cờ Caro", "15×15, 5 ô thẳng hàng, đổi lượt"),
-    ActivityMetaItem("wordchain", "🔤", "Nối từ", "Tiếng Việt offline, đếm ngược 20s"),
-    ActivityMetaItem("drawguess", "🖌️", "Vẽ đoán chữ", "160+ từ khóa VN, gợi ý & tính điểm"),
     ActivityMetaItem("wheel", "🎡", "Vòng quay", "Hôm nay ăn gì? Tùy chỉnh & quay"),
     ActivityMetaItem("trivia", "🧠", "Đố vui Trivia", "210 câu hỏi VN nhiều chủ đề")
 )
+
+private val WATCH_SPEEDS = listOf(0.75, 1.0, 1.25, 1.5, 2.0)
+
+private fun fmtWatchMs(ms: Long): String {
+    val sec = (ms / 1000L).coerceAtLeast(0L)
+    val h = sec / 3600L
+    val m = (sec % 3600L) / 60L
+    val s = sec % 60L
+    return if (h > 0L) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
+}
 
 private fun metaFor(id: String): ActivityMetaItem =
     ZAGER_ACTIVITIES.firstOrNull { it.id == id } ?: ActivityMetaItem(id, "🎮", id, "")
@@ -380,6 +391,7 @@ fun GameResultChatCard(
 ) {
     val card = remember(rawContent) { parseGameResultCard(rawContent) }
     val meta = metaFor(card.activity)
+    val supported = remember(card.activity) { ZAGER_ACTIVITIES.any { it.id == card.activity } }
     Box(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
         Surface(
             shape = RoundedCornerShape(18.dp),
@@ -394,18 +406,20 @@ fun GameResultChatCard(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text("${meta.icon} ${card.title}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    Button(
-                        onClick = {
-                            val rem = runCatching { JSONObject(card.rematchJson) }.getOrDefault(JSONObject())
-                            val act = rem.optString("activity").ifBlank { card.activity }
-                            rem.put("rematch", true)
-                            if (act.isNotBlank()) onRematch(act, rem)
-                        },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                        modifier = Modifier.height(30.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF06B6D4))
-                    ) {
-                        Text("Chơi lại", fontSize = 12.sp, color = Color(0xFF071014), fontWeight = FontWeight.Bold)
+                    if (supported) {
+                        Button(
+                            onClick = {
+                                val rem = runCatching { JSONObject(card.rematchJson) }.getOrDefault(JSONObject())
+                                val act = rem.optString("activity").ifBlank { card.activity }
+                                rem.put("rematch", true)
+                                if (act.isNotBlank()) onRematch(act, rem)
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                            modifier = Modifier.height(30.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF06B6D4))
+                        ) {
+                            Text("Chơi lại", fontSize = 12.sp, color = Color(0xFF071014), fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
                 Text(card.summary, color = Color(0xFFE2E8F0), fontSize = 13.sp)
@@ -453,9 +467,10 @@ fun ActivityDockBanner(
     onSearchYoutube: suspend (String) -> Result<List<MusicTrack>>,
     onExportWhiteboardUri: (Uri) -> Unit
 ) {
-    if (activeRooms.isEmpty()) return
-    val actId = if (activeRooms.containsKey(selectedActivity)) selectedActivity else activeRooms.keys.first()
-    val room = activeRooms[actId] ?: return
+    val visibleRooms = remember(activeRooms) { activeRooms.filterKeys { k -> ZAGER_ACTIVITIES.any { it.id == k } } }
+    if (visibleRooms.isEmpty()) return
+    val actId = if (visibleRooms.containsKey(selectedActivity)) selectedActivity else visibleRooms.keys.first()
+    val room = visibleRooms[actId] ?: return
     val meta = metaFor(actId)
 
     if (minimized) {
@@ -465,9 +480,10 @@ fun ActivityDockBanner(
                 "waiting" -> "Đợi đối thủ"
                 else -> "Lượt ${room.optString("turn")}"
             }
-            "watch" -> room.optJSONObject("currentVideo")?.optString("title").orEmpty().ifBlank { "Watch Party" }
-            "wordchain" -> if (room.optString("status") == "playing") "Từ: ${room.optString("currentWord")}" else room.optString("winnerName").ifBlank { "Phòng chờ" }
-            "drawguess" -> "Vòng ${room.optInt("round")}/${room.optInt("totalRounds")}"
+            "watch" -> {
+                val t = room.optJSONObject("currentVideo")?.optString("title").orEmpty().ifBlank { "Watch Party" }
+                "$t · ${fmtWatchMs(room.optLong("positionMs", 0L))}"
+            }
             "trivia" -> "Câu ${room.optInt("currentIndex") + 1}/${room.optInt("totalQuestions")}"
             "wheel" -> room.optString("winnerLabel").takeIf { it.isNotBlank() }?.let { "Chọn: $it" } ?: room.optString("title")
             else -> "Đang diễn ra"
@@ -495,9 +511,9 @@ fun ActivityDockBanner(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                if (activeRooms.size > 1) {
+                if (visibleRooms.size > 1) {
                     TextButton(onClick = onOpenPicker, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                        Text("${activeRooms.size} phòng", fontSize = 11.sp)
+                        Text("${visibleRooms.size} phòng", fontSize = 11.sp)
                     }
                 }
                 IconButton(onClick = { onSetMinimized(false) }, modifier = Modifier.size(28.dp)) {
@@ -531,13 +547,13 @@ fun ActivityDockBanner(
                 Text(meta.icon, fontSize = 17.sp)
                 Spacer(Modifier.width(6.dp))
                 Text(meta.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                if (activeRooms.size > 1) {
+                if (visibleRooms.size > 1) {
                     TextButton(onClick = {
-                        val list = activeRooms.keys.toList()
+                        val list = visibleRooms.keys.toList()
                         val next = list[(list.indexOf(actId) + 1) % list.size]
                         onSelectActivity(next)
                     }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                        Text("Chuyển (${activeRooms.size})", fontSize = 11.sp, color = Color(0xFF22D3EE))
+                        Text("Chuyển (${visibleRooms.size})", fontSize = 11.sp, color = Color(0xFF22D3EE))
                     }
                 }
                 IconButton(onClick = onOpenLeaderboard, modifier = Modifier.size(28.dp)) {
@@ -582,17 +598,6 @@ fun ActivityDockBanner(
                         room = room,
                         currentUserId = currentUserId,
                         onAction = { a, ex -> onAction("caro", a, ex) }
-                    )
-                    "wordchain" -> WordChainPanel(
-                        room = room,
-                        currentUserId = currentUserId,
-                        onAction = { a, ex -> onAction("wordchain", a, ex) }
-                    )
-                    "drawguess" -> DrawGuessPanel(
-                        room = room,
-                        currentUserId = currentUserId,
-                        onAction = { a, ex -> onAction("drawguess", a, ex) },
-                        onLocalStroke = { st -> onLocalStroke("drawguess", st) }
                     )
                     "wheel" -> SpinWheelPanel(
                         room = room,
@@ -801,6 +806,7 @@ private fun renderStrokesToBitmap(strokes: JSONArray, width: Int, height: Int): 
 }
 
 @Composable
+@Composable
 private fun WatchPartyPanel(
     room: JSONObject,
     currentUserId: String,
@@ -810,20 +816,69 @@ private fun WatchPartyPanel(
     onLocalReact: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var results by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
-    var seekReq by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+    var localPosMs by remember { mutableLongStateOf(room.optLong("positionMs", 0L)) }
+    var localDurMs by remember { mutableLongStateOf((room.optJSONObject("currentVideo")?.optInt("durationSec", 0) ?: 0) * 1000L) }
+    var scrubbing by remember { mutableStateOf(false) }
+    var scrubValue by remember { mutableFloatStateOf(0f) }
+    var seekCommand by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+    var lastAutoSeekMs by remember { mutableLongStateOf(0L) }
 
     val videoObj = room.optJSONObject("currentVideo")
     val youtubeId = videoObj?.optString("youtubeId").orEmpty()
     val videoTitle = videoObj?.optString("title").orEmpty()
     val isPlaying = room.optBoolean("isPlaying", false)
-    val posMs = room.optLong("positionMs", 0L)
+    val serverPosMs = room.optLong("positionMs", 0L)
+    val syncSeq = room.optInt("syncSeq", 0)
+    val updatedAt = room.optLong("updatedAt", 0L)
+    val playbackRate = room.optDouble("playbackRate", 1.0)
+    val loopMode = room.optString("loopMode", "off")
+    val lastActionLabel = room.optString("lastActionLabel")
     val hostOnly = room.optBoolean("hostOnly", false)
     val hostId = room.optString("hostUserId")
-    val canCtl = !hostOnly || hostId == currentUserId || hostId.isBlank()
+    val isHost = hostId == currentUserId || hostId.isBlank()
+    val canCtl = !hostOnly || isHost
     val queueArr = room.optJSONArray("queue") ?: JSONArray()
+    val viewersArr = room.optJSONArray("viewers") ?: JSONArray()
+
+    LaunchedEffect(youtubeId) {
+        if (youtubeId.isNotBlank()) {
+            onAction("join_presence", JSONObject())
+            localPosMs = serverPosMs
+            val d = (videoObj?.optInt("durationSec", 0) ?: 0) * 1000L
+            if (d > 0L) localDurMs = d
+        }
+    }
+
+    // Two-way drift correction whenever server pushes a state update or host sync_tick
+    LaunchedEffect(syncSeq, updatedAt) {
+        if (youtubeId.isBlank() || scrubbing) return@LaunchedEffect
+        val now = System.currentTimeMillis()
+        val drift = abs(localPosMs - serverPosMs)
+        if (drift > 2_500L && now - lastAutoSeekMs > 4_000L) {
+            lastAutoSeekMs = now
+            localPosMs = serverPosMs
+            seekCommand = now to serverPosMs
+        }
+    }
+
+    // Host lightweight 10s heartbeat (RAM-only on server, 0 SQLite writes)
+    LaunchedEffect(youtubeId, isHost, isPlaying) {
+        if (youtubeId.isBlank() || !isHost || !isPlaying) return@LaunchedEffect
+        while (true) {
+            delay(10_000L)
+            onAction(
+                "heartbeat",
+                JSONObject()
+                    .put("positionMs", localPosMs)
+                    .put("isPlaying", isPlaying)
+                    .put("durationSec", (localDurMs / 1000L).coerceAtLeast(0L))
+            )
+        }
+    }
 
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         OutlinedTextField(
@@ -881,7 +936,6 @@ private fun WatchPartyPanel(
         }
     }
 
-    val ctx = LocalContext.current
     if (youtubeId.isNotBlank()) {
         Box(
             modifier = Modifier
@@ -893,41 +947,149 @@ private fun WatchPartyPanel(
             WatchPartyWebPlayer(
                 youtubeId = youtubeId,
                 isPlaying = isPlaying,
-                positionMs = posMs,
-                onEnded = { if (canCtl) onAction("next", JSONObject()) },
+                positionMs = serverPosMs,
+                playbackRate = playbackRate,
+                seekRequest = seekCommand,
+                onTime = { pMs, dMs ->
+                    if (!scrubbing) localPosMs = pMs
+                    if (dMs > 0L) localDurMs = dMs
+                },
+                onUserStateChange = { playing, pMs ->
+                    if (canCtl) {
+                        localPosMs = pMs
+                        onAction(if (playing) "play" else "pause", JSONObject().put("positionMs", pMs))
+                    }
+                },
+                onUserSeek = { pMs ->
+                    if (canCtl) {
+                        localPosMs = pMs
+                        onAction("seek", JSONObject().put("positionMs", pMs))
+                    }
+                },
+                onUserRateChange = { rate, pMs ->
+                    if (canCtl) {
+                        onAction("set_rate", JSONObject().put("playbackRate", rate).put("positionMs", pMs))
+                    }
+                },
+                onEnded = { if (canCtl) onAction("next", JSONObject().put("forceNext", false)) },
                 modifier = Modifier.fillMaxSize()
             )
             FloatingListenReactions(reactions = reactions, modifier = Modifier.fillMaxSize())
         }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(videoTitle, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            if (canCtl) {
-                OutlinedButton(onClick = { onAction(if (isPlaying) "pause" else "play", JSONObject()) }, contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.height(30.dp)) {
-                    Text(if (isPlaying) "Dừng" else "Phát", fontSize = 11.sp)
-                }
-                OutlinedButton(onClick = { onAction("next", JSONObject()) }, contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.height(30.dp)) {
-                    Text("Tiếp", fontSize = 11.sp)
-                }
+            Surface(shape = RoundedCornerShape(999.dp), color = Color(0xFF1E293B)) {
+                Text("👁 ${viewersArr.length().coerceAtLeast(1)}", color = Color(0xFFE2E8F0), fontSize = 11.sp, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
             }
-            OutlinedButton(
-                onClick = {
-                    runCatching {
-                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$youtubeId")))
+        }
+        if (lastActionLabel.isNotBlank()) {
+            Text(lastActionLabel, color = Color(0xFF67E8F9), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+
+        val maxDurSec = (localDurMs / 1000L).coerceAtLeast(1L).toFloat()
+        val displayPosMs = if (scrubbing) (scrubValue * 1000f).toLong() else localPosMs
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(fmtWatchMs(displayPosMs), color = Color(0xFFCBD5E1), fontSize = 11.sp)
+            Slider(
+                value = (displayPosMs / 1000f).coerceIn(0f, maxDurSec),
+                onValueChange = {
+                    if (canCtl && localDurMs > 0L) {
+                        scrubbing = true
+                        scrubValue = it
                     }
                 },
-                contentPadding = PaddingValues(horizontal = 8.dp),
-                modifier = Modifier.height(30.dp)
-            ) { Text("↗ YT", fontSize = 11.sp) }
-            if (hostId == currentUserId) {
+                onValueChangeFinished = {
+                    if (canCtl && scrubbing) {
+                        val targetMs = (scrubValue * 1000f).toLong()
+                        scrubbing = false
+                        localPosMs = targetMs
+                        seekCommand = System.currentTimeMillis() to targetMs
+                        onAction("seek", JSONObject().put("positionMs", targetMs))
+                    }
+                },
+                valueRange = 0f..maxDurSec,
+                enabled = canCtl && localDurMs > 0L,
+                colors = SliderDefaults.colors(thumbColor = Color(0xFF22D3EE), activeTrackColor = Color(0xFF22D3EE)),
+                modifier = Modifier.weight(1f).height(26.dp)
+            )
+            Text(fmtWatchMs(localDurMs), color = Color(0xFF94A3B8), fontSize = 11.sp)
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (canCtl) {
+                OutlinedButton(onClick = {
+                    val target = (localPosMs - 10_000L).coerceAtLeast(0L)
+                    localPosMs = target
+                    seekCommand = System.currentTimeMillis() to target
+                    onAction("seek", JSONObject().put("positionMs", target))
+                }, contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.height(30.dp)) { Text("-10s", fontSize = 11.sp) }
+                Button(
+                    onClick = { onAction(if (isPlaying) "pause" else "play", JSONObject().put("positionMs", localPosMs)) },
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                    modifier = Modifier.height(30.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF06B6D4))
+                ) { Text(if (isPlaying) "⏸ Dừng" else "▶ Phát", fontSize = 11.sp, color = Color(0xFF071014), fontWeight = FontWeight.Bold) }
+                OutlinedButton(onClick = {
+                    val target = localPosMs + 10_000L
+                    localPosMs = target
+                    seekCommand = System.currentTimeMillis() to target
+                    onAction("seek", JSONObject().put("positionMs", target))
+                }, contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.height(30.dp)) { Text("+10s", fontSize = 11.sp) }
+                OutlinedButton(onClick = { onAction("next", JSONObject().put("forceNext", true)) }, contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.height(30.dp)) { Text("⏭", fontSize = 11.sp) }
+            }
+            OutlinedButton(onClick = {
+                if (isHost) {
+                    onAction("resync", JSONObject().put("positionMs", localPosMs).put("isPlaying", isPlaying))
+                } else {
+                    onAction("resync", JSONObject())
+                    seekCommand = System.currentTimeMillis() to serverPosMs
+                }
+            }, contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.height(30.dp)) { Text("🔄 Đồng bộ", fontSize = 11.sp) }
+            if (canCtl) {
+                OutlinedButton(onClick = { onAction("set_loop", JSONObject()) }, contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.height(30.dp)) {
+                    Text(when (loopMode) { "one" -> "🔂 1"; "all" -> "🔁 All"; else -> "➡ Off" }, fontSize = 11.sp)
+                }
+            }
+            OutlinedButton(onClick = {
+                runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$youtubeId"))) }
+            }, contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.height(30.dp)) { Text("↗ YT", fontSize = 11.sp) }
+            if (isHost) {
                 OutlinedButton(onClick = { onAction("toggle_host_only", JSONObject()) }, contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.height(30.dp)) {
                     Text(if (hostOnly) "🔒 Host" else "🔓 Tự do", fontSize = 11.sp)
                 }
             }
         }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Text("Tốc độ:", color = Color(0xFF94A3B8), fontSize = 11.sp)
+            WATCH_SPEEDS.forEach { spd ->
+                val active = abs(playbackRate - spd) < 0.01
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (active) Color(0xFF0E7490) else Color(0xFF1E293B),
+                    border = BorderStroke(1.dp, if (active) Color(0xFF22D3EE) else Color(0xFF334155)),
+                    modifier = Modifier.clickable(enabled = canCtl) {
+                        onAction("set_rate", JSONObject().put("playbackRate", spd).put("positionMs", localPosMs))
+                    }
+                ) {
+                    Text("${if (spd == 1.0) "1" else if (spd == 2.0) "2" else spd}x", color = Color.White, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+                }
+            }
+        }
+
         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             WATCH_REACT_EMOJIS.forEach { em ->
                 Surface(
@@ -937,17 +1099,38 @@ private fun WatchPartyPanel(
                         onLocalReact(em)
                         onAction("react", JSONObject().put("emoji", em))
                     }
-                ) {
-                    Text(em, fontSize = 16.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+                ) { Text(em, fontSize = 16.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) }
+            }
+        }
+
+        if (queueArr.length() > 0) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Hàng đợi (${queueArr.length()})", color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    if (canCtl) {
+                        TextButton(onClick = { onAction("queue_clear", JSONObject()) }, contentPadding = PaddingValues(horizontal = 6.dp), modifier = Modifier.height(24.dp)) {
+                            Text("Dọn", fontSize = 11.sp, color = Color(0xFFFDA4AF))
+                        }
+                    }
+                }
+                for (i in 0 until queueArr.length()) {
+                    val qv = queueArr.optJSONObject(i) ?: continue
+                    val qid = qv.optString("youtubeId")
+                    Surface(shape = RoundedCornerShape(8.dp), color = Color(0xFF1E293B), modifier = Modifier.fillMaxWidth()) {
+                        Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(qv.optString("title"), color = Color(0xFFE2E8F0), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            if (canCtl) {
+                                TextButton(onClick = { onAction("queue_play_now", JSONObject().put("youtubeId", qid)) }, contentPadding = PaddingValues(horizontal = 6.dp), modifier = Modifier.height(24.dp)) { Text("Phát", fontSize = 10.sp) }
+                                TextButton(onClick = { onAction("queue_remove", JSONObject().put("youtubeId", qid)) }, contentPadding = PaddingValues(horizontal = 4.dp), modifier = Modifier.height(24.dp)) { Text("✕", fontSize = 10.sp, color = Color(0xFFFDA4AF)) }
+                            }
+                        }
+                    }
                 }
             }
         }
-        if (queueArr.length() > 0) {
-            Text("Hàng đợi: ${queueArr.length()} video", color = Color(0xFF94A3B8), fontSize = 11.sp)
-        }
     } else {
         Text(
-            "Dán link YouTube hoặc tìm kiếm để bắt đầu rạp phim mini cùng nhau!",
+            "Dán link YouTube hoặc tìm kiếm để bắt đầu rạp phim đồng bộ 2 chiều!",
             color = Color(0xFF94A3B8),
             fontSize = 12.sp,
             textAlign = TextAlign.Center,
@@ -1066,13 +1249,24 @@ private fun WatchPartyWebPlayer(
     youtubeId: String,
     isPlaying: Boolean,
     positionMs: Long,
+    playbackRate: Double,
+    seekRequest: Pair<Long, Long>?,
+    onTime: (posMs: Long, durMs: Long) -> Unit,
+    onUserStateChange: (playing: Boolean, posMs: Long) -> Unit,
+    onUserSeek: (posMs: Long) -> Unit,
+    onUserRateChange: (rate: Double, posMs: Long) -> Unit,
     onEnded: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val ctx = LocalContext.current
     val latestOnEnded by rememberUpdatedState(onEnded)
+    val latestOnTime by rememberUpdatedState(onTime)
+    val latestOnUserState by rememberUpdatedState(onUserStateChange)
+    val latestOnUserSeek by rememberUpdatedState(onUserSeek)
+    val latestOnUserRate by rememberUpdatedState(onUserRateChange)
     val latestPlaying by rememberUpdatedState(isPlaying)
     val latestPosMs by rememberUpdatedState(positionMs)
+    val latestRate by rememberUpdatedState(playbackRate)
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var playerReady by remember(youtubeId) { mutableStateOf(false) }
@@ -1101,13 +1295,26 @@ private fun WatchPartyWebPlayer(
         if (playerReady && youtubeId.isNotBlank() && loadedVid != youtubeId) {
             loadedVid = youtubeId
             val sec = (latestPosMs / 1000.0).coerceAtLeast(0.0)
-            wv.evaluateJavascript("loadVid('$youtubeId',$sec,$latestPlaying);", null)
+            wv.evaluateJavascript("loadVid('$youtubeId',$sec,$latestPlaying,$latestRate);", null)
         }
     }
 
     LaunchedEffect(playerReady, isPlaying) {
         if (playerReady) {
             webViewRef?.evaluateJavascript("setPlay($isPlaying);", null)
+        }
+    }
+
+    LaunchedEffect(playerReady, playbackRate) {
+        if (playerReady) {
+            webViewRef?.evaluateJavascript("setRate($playbackRate);", null)
+        }
+    }
+
+    LaunchedEffect(playerReady, seekRequest?.first) {
+        val req = seekRequest ?: return@LaunchedEffect
+        if (playerReady) {
+            webViewRef?.evaluateJavascript("seekMs(${req.second.coerceAtLeast(0L)});", null)
         }
     }
 
@@ -1180,12 +1387,33 @@ private fun WatchPartyWebPlayer(
                             }
 
                             @JavascriptInterface
-                            fun onState(state: Int) {
-                                if (state == 1) post { playerReady = true; errorCode = null }
+                            fun onState(state: Int, posMs: Long, durMs: Long) {
+                                post {
+                                    if (state == 1 || state == -1) {
+                                        playerReady = true
+                                        errorCode = null
+                                    }
+                                    if (durMs > 0L) latestOnTime(posMs, durMs)
+                                    // Positive 1/2 = user tapped YouTube player directly (negative = remote echo)
+                                    if (state == 1) latestOnUserState(true, posMs)
+                                    else if (state == 2) latestOnUserState(false, posMs)
+                                }
                             }
 
                             @JavascriptInterface
-                            fun onTime(posMs: Long, durMs: Long) {}
+                            fun onSeek(posMs: Long) {
+                                post { latestOnUserSeek(posMs) }
+                            }
+
+                            @JavascriptInterface
+                            fun onRate(rate: Double, posMs: Long) {
+                                post { latestOnUserRate(rate, posMs) }
+                            }
+
+                            @JavascriptInterface
+                            fun onTime(posMs: Long, durMs: Long) {
+                                post { latestOnTime(posMs, durMs) }
+                            }
 
                             @JavascriptInterface
                             fun onEnded() {
@@ -1341,185 +1569,6 @@ private fun CountdownBar(deadlineMs: Long, totalMs: Long, onTimeout: () -> Unit)
             trackColor = Color(0xFF334155)
         )
         Text("${((rem + 999L) / 1000L)}s", color = Color(0xFFE2E8F0), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-    }
-}
-
-@Composable
-private fun WordChainPanel(
-    room: JSONObject,
-    currentUserId: String,
-    onAction: (String, JSONObject) -> Unit
-) {
-    var input by remember { mutableStateOf("") }
-    val status = room.optString("status", "lobby")
-    val currentWord = room.optString("currentWord")
-    val needStart = currentWord.split(" ").lastOrNull().orEmpty()
-    val turnUserId = room.optString("currentTurnUserId")
-    val isMyTurn = status == "playing" && turnUserId == currentUserId
-    val deadline = room.optLong("turnDeadline", 0L)
-    val playersArr = room.optJSONArray("players") ?: JSONArray()
-    val joined = (0 until playersArr.length()).any { playersArr.optJSONObject(it)?.optString("userId") == currentUserId }
-    val histArr = room.optJSONArray("history") ?: JSONArray()
-
-    Text(
-        "Từ hiện tại: $currentWord  →  nối tiếp bằng \"$needStart\"",
-        color = Color(0xFF22D3EE),
-        fontWeight = FontWeight.Bold,
-        fontSize = 14.sp
-    )
-    if (status == "playing" && deadline > 0L) {
-        CountdownBar(deadline, 20_000L) { onAction("timeout", JSONObject()) }
-    }
-    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        val startIdx = (histArr.length() - 10).coerceAtLeast(0)
-        for (i in startIdx until histArr.length()) {
-            val h = histArr.optJSONObject(i) ?: continue
-            Surface(shape = RoundedCornerShape(999.dp), color = Color(0xFF1E293B)) {
-                Text(h.optString("word"), color = Color(0xFFE2E8F0), fontSize = 11.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
-            }
-        }
-    }
-    when (status) {
-        "lobby" -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("${playersArr.length()} người chơi", color = Color(0xFF94A3B8), fontSize = 12.sp)
-            if (!joined) Button(onClick = { onAction("join", JSONObject()) }) { Text("Tham gia") }
-            if (playersArr.length() >= 2) Button(onClick = { onAction("begin", JSONObject()) }) { Text("Bắt đầu") }
-        }
-        "playing" -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedTextField(
-                value = input,
-                onValueChange = { input = it },
-                enabled = isMyTurn,
-                placeholder = { Text(if (isMyTurn) "Bắt đầu bằng '$needStart'..." else "Đợi đối thủ...", fontSize = 12.sp) },
-                singleLine = true,
-                modifier = Modifier.weight(1f)
-            )
-            Button(
-                enabled = isMyTurn && input.isNotBlank(),
-                onClick = {
-                    onAction("submit", JSONObject().put("word", input.trim()))
-                    input = ""
-                },
-                modifier = Modifier.height(44.dp)
-            ) { Text("Gửi", fontSize = 12.sp) }
-        }
-        else -> Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("🏆 ${room.optString("winnerName")} chiến thắng!", color = Color(0xFFFBBF24), fontWeight = FontWeight.Bold)
-            Button(onClick = { onAction("start", JSONObject()) }) { Text("Chơi lại") }
-        }
-    }
-}
-
-@Composable
-private fun DrawGuessPanel(
-    room: JSONObject,
-    currentUserId: String,
-    onAction: (String, JSONObject) -> Unit,
-    onLocalStroke: (JSONObject) -> Unit
-) {
-    var guess by remember { mutableStateOf("") }
-    val status = room.optString("status", "drawing")
-    val drawerId = room.optString("drawerId")
-    val isDrawer = drawerId == currentUserId
-    val round = room.optInt("round", 1)
-    val totalRounds = room.optInt("totalRounds", 4)
-    val deadline = room.optLong("roundDeadline", 0L)
-    val secretWord = room.optString("secretWord").takeIf { it.isNotBlank() && it != "null" }
-    val wordHint = room.optString("wordHint")
-    val scoresObj = room.optJSONObject("scores") ?: JSONObject()
-    val playersArr = room.optJSONArray("players") ?: JSONArray()
-    val guessedArr = room.optJSONArray("guessedIds") ?: JSONArray()
-    val alreadyGuessed = (0 until guessedArr.length()).any { guessedArr.optString(it) == currentUserId }
-    val guessesArr = room.optJSONArray("guesses") ?: JSONArray()
-
-    Text(
-        "Vòng $round/$totalRounds · ${room.optString("category")} · " +
-            if (isDrawer || status != "drawing") "Từ: ${secretWord ?: wordHint}" else "Đoán: $wordHint",
-        color = if (isDrawer) Color(0xFFFBBF24) else Color(0xFF22D3EE),
-        fontWeight = FontWeight.Bold,
-        fontSize = 13.sp
-    )
-    if (status == "drawing" && deadline > 0L) {
-        CountdownBar(deadline, 60_000L) { onAction("timeout", JSONObject()) }
-    }
-    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        for (i in 0 until playersArr.length()) {
-            val p = playersArr.optJSONObject(i) ?: continue
-            val uid = p.optString("userId")
-            Surface(shape = RoundedCornerShape(999.dp), color = Color(0xFF1E293B)) {
-                Text(
-                    "${if (uid == drawerId) "🎨 " else ""}${p.optString("displayName")}: ${scoresObj.optInt(uid, 0)}",
-                    color = Color.White,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                )
-            }
-        }
-    }
-
-    WhiteboardPanel(
-        room = room,
-        activityId = "drawguess",
-        canDraw = isDrawer && status == "drawing",
-        allowExport = false,
-        onStrokeBatch = { batch -> onAction("strokes", JSONObject().put("strokes", batch)) },
-        onLocalStroke = onLocalStroke,
-        onUndo = { onAction("undo", JSONObject()) },
-        onClear = { onAction("clear", JSONObject()) },
-        onExportUri = {}
-    )
-
-    when {
-        isDrawer && status == "drawing" -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedButton(onClick = { onAction("reveal_hint", JSONObject()) }, contentPadding = PaddingValues(horizontal = 10.dp), modifier = Modifier.height(32.dp)) {
-                Text("💡 Gợi ý", fontSize = 11.sp)
-            }
-            OutlinedButton(onClick = { onAction("skip_round", JSONObject()) }, contentPadding = PaddingValues(horizontal = 10.dp), modifier = Modifier.height(32.dp)) {
-                Text("Bỏ qua", fontSize = 11.sp)
-            }
-        }
-        status == "drawing" -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedTextField(
-                value = guess,
-                onValueChange = { guess = it },
-                enabled = !alreadyGuessed,
-                placeholder = { Text(if (alreadyGuessed) "Đã đoán đúng!" else "Nhập đáp án...", fontSize = 12.sp) },
-                singleLine = true,
-                modifier = Modifier.weight(1f)
-            )
-            Button(
-                enabled = !alreadyGuessed && guess.isNotBlank(),
-                onClick = {
-                    onAction("guess", JSONObject().put("text", guess.trim()))
-                    guess = ""
-                },
-                modifier = Modifier.height(44.dp)
-            ) { Text("Đoán", fontSize = 12.sp) }
-        }
-        status == "round_end" -> Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Đáp án: ${secretWord ?: ""}", color = Color(0xFF22C55E), fontWeight = FontWeight.Bold)
-            Button(onClick = { onAction("next_round", JSONObject()) }) {
-                Text(if (round >= totalRounds) "Tổng kết" else "Vòng tiếp")
-            }
-        }
-        else -> Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("🏆 ${room.optString("winnerName")}", color = Color(0xFFFBBF24), fontWeight = FontWeight.Bold)
-            Button(onClick = { onAction("start", JSONObject()) }) { Text("Chơi lại") }
-        }
-    }
-
-    if (guessesArr.length() > 0) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            val st = (guessesArr.length() - 5).coerceAtLeast(0)
-            for (i in st until guessesArr.length()) {
-                val g = guessesArr.optJSONObject(i) ?: continue
-                Text(
-                    "${g.optString("name")}: ${g.optString("text")}",
-                    color = if (g.optBoolean("correct")) Color(0xFF22C55E) else Color(0xFFCBD5E1),
-                    fontSize = 11.sp
-                )
-            }
-        }
     }
 }
 

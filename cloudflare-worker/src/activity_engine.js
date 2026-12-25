@@ -5,23 +5,15 @@
 import {
   TRIVIA_BANK,
   TRIVIA_CATEGORIES,
-  DRAW_WORDS_BANK,
-  WORD_CHAIN_STARTERS,
-  WHEEL_PRESETS,
-  stripViAccents,
-  normalizeGuess,
-  validateWordChainMove,
-  makeWordHint
+  WHEEL_PRESETS
 } from "./activity_banks.js";
 
-export const ACTIVITY_TYPES = ["draw", "watch", "caro", "wordchain", "drawguess", "wheel", "trivia"];
+export const ACTIVITY_TYPES = ["draw", "watch", "caro", "wheel", "trivia"];
 
 const ACTIVITY_LABELS = {
   draw: "Vẽ chung",
   watch: "Xem chung YouTube",
   caro: "Cờ Caro",
-  wordchain: "Nối từ",
-  drawguess: "Vẽ đoán chữ",
   wheel: "Vòng quay quyết định",
   trivia: "Đố vui Trivia"
 };
@@ -29,19 +21,21 @@ const ACTIVITY_LABELS = {
 const MAX_STROKES = 200;
 const MAX_POINTS_PER_STROKE = 200;
 const CARO_SIZE = 15;
-const WORDCHAIN_TURN_MS = 20_000;
-const DRAWGUESS_ROUND_MS = 60_000;
 const TRIVIA_QUESTION_MS = 15_000;
 const WHEEL_DURATION_MS = 4_200;
+const WATCH_RATES = [0.75, 1, 1.25, 1.5, 2];
+
+function fmtMmSs(ms) {
+  const sec = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
 
 export function getActivityPresetsPayload() {
-  const drawCats = [...new Set(DRAW_WORDS_BANK.map((w) => w.cat))];
   return {
     triviaCategories: TRIVIA_CATEGORIES,
     triviaCount: TRIVIA_BANK.length,
-    drawWordCategories: drawCats,
-    drawWordCount: DRAW_WORDS_BANK.length,
-    wordChainStarterCount: WORD_CHAIN_STARTERS.length,
     wheelPresets: WHEEL_PRESETS
   };
 }
@@ -215,7 +209,8 @@ export function projectWatchRoom(hub, roomKey) {
     deleteWatchRoom(hub, roomKey);
     return null;
   }
-  const elapsed = room.isPlaying ? Math.max(0, now - Number(room.updatedAt || now)) : 0;
+  const rate = WATCH_RATES.includes(Number(room.playbackRate)) ? Number(room.playbackRate) : 1;
+  const elapsed = room.isPlaying ? Math.max(0, now - Number(room.updatedAt || now)) * rate : 0;
   const maxMs = room.currentVideo?.durationSec > 0 ? room.currentVideo.durationSec * 1000 : 36_000_000;
   const viewersMap = hub.watchRoomViewers?.get(roomKey);
   return {
@@ -225,6 +220,11 @@ export function projectWatchRoom(hub, roomKey) {
     hostUserId: room.hostUserId,
     hostName: room.hostName,
     hostOnly: Boolean(room.hostOnly),
+    playbackRate: rate,
+    loopMode: ["off", "one", "all"].includes(room.loopMode) ? room.loopMode : "off",
+    lastActorName: room.lastActorName || "",
+    lastActionLabel: room.lastActionLabel || "",
+    syncSeq: Number(room.syncSeq || 0),
     currentVideo: room.currentVideo,
     queue: Array.isArray(room.queue) ? room.queue : [],
     viewers: viewersMap ? [...viewersMap.values()] : [],
@@ -347,16 +347,6 @@ export function formatGameResultPreview(rawContent) {
 
 function projectRoomForUser(hub, room, userId) {
   if (!room) return null;
-  if (room.activity === "drawguess") {
-    const isDrawer = room.drawerId === userId;
-    const revealed = room.status === "round_end" || room.status === "finished";
-    return {
-      ...room,
-      secretWord: isDrawer || revealed ? room.secretWord : null,
-      wordHint: revealed ? room.secretWord : makeWordHint(room.secretWord, room.hintsRevealed || 0),
-      wordLength: room.secretWord ? room.secretWord.replace(/\s+/g, "").length : 0
-    };
-  }
   if (room.activity === "trivia") {
     const q = room.questions?.[room.currentIndex] || null;
     const showAns = room.status === "reveal" || room.status === "finished";
@@ -610,6 +600,15 @@ export function handleActivityEvent(hub, senderId, data) {
       else m.delete(senderId);
     };
     let shouldPersist = true;
+    const bumpSync = (label = "") => {
+      room.syncSeq = Number(room.syncSeq || 0) + 1;
+      if (label) {
+        room.lastActorName = senderLite.displayName;
+        room.lastActionLabel = label;
+      }
+    };
+    const ensureCanCtl = () => room && (!room.hostOnly || room.hostUserId === senderId);
+
     if (action === "join_presence") {
       if (!room) return;
       setViewer(true);
@@ -621,11 +620,13 @@ export function handleActivityEvent(hub, senderId, data) {
     } else if (action === "load") {
       const video = sanitizeWatchVideo(data.video || data, senderLite.displayName);
       if (!video) return;
-      if (room && room.hostOnly && room.hostUserId !== senderId) return;
+      if (room && !ensureCanCtl()) return;
       if (!room) {
         room = {
           roomKey: access.roomKey, groupId: access.groupId, hostUserId: senderId, hostName: senderLite.displayName,
-          hostOnly: false, currentVideo: video, queue: [], isPlaying: true, positionMs: Math.max(0, Number(data.positionMs || 0)), updatedAt: now
+          hostOnly: false, playbackRate: 1, loopMode: "off", syncSeq: 1,
+          lastActorName: senderLite.displayName, lastActionLabel: `${senderLite.displayName} mở "${video.title.slice(0, 32)}"`,
+          currentVideo: video, queue: [], isPlaying: true, positionMs: Math.max(0, Number(data.positionMs || 0)), updatedAt: now
         };
         hub.watchRooms.set(access.roomKey, room);
       } else {
@@ -633,6 +634,7 @@ export function handleActivityEvent(hub, senderId, data) {
         room.isPlaying = true;
         room.positionMs = Math.max(0, Number(data.positionMs || 0));
         room.updatedAt = now;
+        bumpSync(`${senderLite.displayName} đổi video`);
       }
       setViewer(true);
     } else if (action === "queue_add") {
@@ -641,55 +643,121 @@ export function handleActivityEvent(hub, senderId, data) {
       if (!room) {
         room = {
           roomKey: access.roomKey, groupId: access.groupId, hostUserId: senderId, hostName: senderLite.displayName,
-          hostOnly: false, currentVideo: video, queue: [], isPlaying: true, positionMs: 0, updatedAt: now
+          hostOnly: false, playbackRate: 1, loopMode: "off", syncSeq: 1,
+          lastActorName: senderLite.displayName, lastActionLabel: `${senderLite.displayName} mở "${video.title.slice(0, 32)}"`,
+          currentVideo: video, queue: [], isPlaying: true, positionMs: 0, updatedAt: now
         };
         hub.watchRooms.set(access.roomKey, room);
         setViewer(true);
       } else {
         if (room.queue.length < 25) room.queue.push(video);
         room.updatedAt = now;
+        bumpSync(`${senderLite.displayName} thêm vào hàng đợi`);
       }
     } else if (action === "queue_remove") {
-      if (!room || (room.hostOnly && room.hostUserId !== senderId)) return;
+      if (!ensureCanCtl()) return;
       const vid = String(data.youtubeId || data.id || "");
       room.queue = room.queue.filter((v) => v.youtubeId !== vid);
       room.updatedAt = now;
+      bumpSync();
+    } else if (action === "queue_play_now") {
+      if (!ensureCanCtl()) return;
+      const vid = String(data.youtubeId || data.id || "");
+      const idx = room.queue.findIndex((v) => v.youtubeId === vid);
+      if (idx < 0) return;
+      const [picked] = room.queue.splice(idx, 1);
+      if (room.loopMode === "all" && room.currentVideo) room.queue.push(room.currentVideo);
+      room.currentVideo = picked;
+      room.isPlaying = true;
+      room.positionMs = 0;
+      room.updatedAt = now;
+      bumpSync(`${senderLite.displayName} chuyển video`);
+    } else if (action === "queue_clear") {
+      if (!ensureCanCtl()) return;
+      room.queue = [];
+      room.updatedAt = now;
+      bumpSync(`${senderLite.displayName} xóa hàng đợi`);
     } else if (action === "next") {
-      if (!room || (room.hostOnly && room.hostUserId !== senderId)) return;
-      if (room.queue.length > 0) {
-        room.currentVideo = room.queue.shift();
+      if (!ensureCanCtl()) return;
+      if (room.loopMode === "one" && data.forceNext !== true && room.currentVideo) {
         room.isPlaying = true;
         room.positionMs = 0;
         room.updatedAt = now;
+        bumpSync("Phát lại video");
+      } else if (room.queue.length > 0) {
+        const finished = room.currentVideo;
+        room.currentVideo = room.queue.shift();
+        if (room.loopMode === "all" && finished) room.queue.push(finished);
+        room.isPlaying = true;
+        room.positionMs = 0;
+        room.updatedAt = now;
+        bumpSync(`${senderLite.displayName} chuyển video tiếp`);
+      } else if (room.loopMode === "all" && room.currentVideo) {
+        room.isPlaying = true;
+        room.positionMs = 0;
+        room.updatedAt = now;
+        bumpSync("Phát lại từ đầu");
       } else {
         deleteWatchRoom(hub, access.roomKey);
         broadcastRoom(hub, access, null, "close", senderId, { activity: "watch" });
         return;
       }
     } else if (action === "pause") {
-      if (!room || (room.hostOnly && room.hostUserId !== senderId)) return;
+      if (!ensureCanCtl()) return;
       const proj = projectWatchRoom(hub, access.roomKey);
       room.isPlaying = false;
       room.positionMs = data.positionMs != null ? Math.max(0, Number(data.positionMs)) : (proj?.positionMs || 0);
       room.updatedAt = now;
+      bumpSync(`${senderLite.displayName} tạm dừng ở ${fmtMmSs(room.positionMs)}`);
     } else if (action === "play" || action === "resume") {
-      if (!room || (room.hostOnly && room.hostUserId !== senderId)) return;
+      if (!ensureCanCtl()) return;
+      const proj = projectWatchRoom(hub, access.roomKey);
       room.isPlaying = true;
-      if (data.positionMs != null) room.positionMs = Math.max(0, Number(data.positionMs));
+      room.positionMs = data.positionMs != null ? Math.max(0, Number(data.positionMs)) : (proj?.positionMs || 0);
       room.updatedAt = now;
+      bumpSync(`${senderLite.displayName} tiếp tục phát`);
     } else if (action === "seek") {
-      if (!room || (room.hostOnly && room.hostUserId !== senderId)) return;
+      if (!ensureCanCtl()) return;
       room.positionMs = Math.max(0, Number(data.positionMs || 0));
       room.updatedAt = now;
+      bumpSync(`${senderLite.displayName} tua tới ${fmtMmSs(room.positionMs)}`);
+    } else if (action === "set_rate") {
+      if (!ensureCanCtl()) return;
+      const proj = projectWatchRoom(hub, access.roomKey);
+      const nextRate = Number(data.playbackRate || 1);
+      if (!WATCH_RATES.includes(nextRate)) return;
+      room.positionMs = data.positionMs != null ? Math.max(0, Number(data.positionMs)) : (proj?.positionMs || 0);
+      room.playbackRate = nextRate;
+      room.updatedAt = now;
+      bumpSync(`${senderLite.displayName} đặt tốc độ ${nextRate}x`);
+    } else if (action === "set_loop") {
+      if (!ensureCanCtl()) return;
+      const m = String(data.loopMode || "");
+      room.loopMode = ["off", "one", "all"].includes(m)
+        ? m
+        : (room.loopMode === "off" ? "one" : (room.loopMode === "one" ? "all" : "off"));
+      room.updatedAt = now;
+      bumpSync();
     } else if (action === "toggle_host_only") {
       if (!room || room.hostUserId !== senderId) return;
       room.hostOnly = !room.hostOnly;
       room.updatedAt = now;
+      bumpSync(room.hostOnly ? "Chỉ Host điều khiển" : "Mọi người cùng điều khiển");
+    } else if (action === "heartbeat") {
+      // Lightweight RAM-only host time anchor (0 SQLite writes)
+      if (!room || senderId !== room.hostUserId) return;
+      if (data.positionMs != null) room.positionMs = Math.max(0, Number(data.positionMs));
+      if (typeof data.isPlaying === "boolean") room.isPlaying = data.isPlaying;
+      if (data.durationSec > 0 && room.currentVideo) room.currentVideo.durationSec = Math.round(Number(data.durationSec));
+      room.updatedAt = now;
+      shouldPersist = false;
     } else if (action === "resync") {
       if (!room) return;
-      if (data.positionMs != null && room.hostUserId === senderId) {
+      if (data.positionMs != null && ensureCanCtl()) {
         room.positionMs = Math.max(0, Number(data.positionMs || 0));
+        if (typeof data.isPlaying === "boolean") room.isPlaying = data.isPlaying;
         room.updatedAt = now;
+        bumpSync(`${senderLite.displayName} đồng bộ tại ${fmtMmSs(room.positionMs)}`);
       } else {
         shouldPersist = false;
       }
@@ -697,7 +765,19 @@ export function handleActivityEvent(hub, senderId, data) {
 
     if (shouldPersist && room) persistWatchRoom(hub, room);
     const proj = projectWatchRoom(hub, access.roomKey);
-    broadcastRoom(hub, access, proj, "state", senderId, { activity: "watch" });
+    if (action === "heartbeat") {
+      // Send silent drift-check anchor only to non-host viewers (no toast/UI jitter)
+      for (const uid of access.targets) {
+        if (uid === senderId) continue;
+        hub.sendToUser(uid, {
+          event: "activity", roomKey: access.roomKey, groupId: access.groupId || null,
+          activity: "watch", action: "sync_tick", fromUserId: senderId, fromDisplayName: senderLite.displayName,
+          state: proj, sentAt: now
+        });
+      }
+    } else {
+      broadcastRoom(hub, access, proj, "state", senderId, { activity: "watch" });
+    }
     return;
   }
 
@@ -821,311 +901,7 @@ export function handleActivityEvent(hub, senderId, data) {
     return;
   }
 
-  // ==================== 4. WORD CHAIN (Nối từ tiếng Việt offline) ====================
-  if (activity === "wordchain") {
-    let room = hub.activityRooms.get(slotKey);
-    if (action === "start") {
-      const starter = pickRandom(WORD_CHAIN_STARTERS);
-      const players = access.peerId
-        ? [safeUserLite(hub, senderId), safeUserLite(hub, access.peerId)]
-        : [senderLite];
-      room = {
-        activity: "wordchain",
-        roomKey: access.roomKey,
-        groupId: access.groupId,
-        hostUserId: senderId,
-        status: access.peerId ? "playing" : "lobby",
-        players,
-        aliveIds: players.map((p) => p.userId),
-        turnIndex: players.length > 1 ? 1 : 0,
-        currentTurnUserId: players.length > 1 ? players[1].userId : players[0].userId,
-        currentWord: starter,
-        history: [{ word: starter, userId: "system", name: "Hệ thống", ts: now }],
-        usedWords: [starter],
-        turnDeadline: now + WORDCHAIN_TURN_MS,
-        winnerId: null,
-        winnerName: null,
-        lastError: null,
-        updatedAt: now
-      };
-      hub.activityRooms.set(slotKey, room);
-      broadcastRoom(hub, access, room, "state", senderId);
-      return;
-    }
-    if (!room) return;
-    if (action === "join") {
-      if (!room.players.some((p) => p.userId === senderId) && room.status !== "finished") {
-        room.players.push(senderLite);
-        room.aliveIds.push(senderId);
-        room.updatedAt = now;
-        broadcastRoom(hub, access, room, "state", senderId);
-      }
-      return;
-    }
-    if (action === "begin" && room.status === "lobby" && room.players.length >= 2) {
-      room.status = "playing";
-      room.turnIndex = 0;
-      room.currentTurnUserId = room.aliveIds[0];
-      room.turnDeadline = now + WORDCHAIN_TURN_MS;
-      room.updatedAt = now;
-      broadcastRoom(hub, access, room, "state", senderId);
-      return;
-    }
-    if (action === "submit") {
-      if (room.status !== "playing") return;
-      if (room.currentTurnUserId !== senderId) {
-        hub.sendToUser(senderId, {
-          event: "activity", roomKey: access.roomKey, groupId: access.groupId || null,
-          activity: "wordchain", action: "error", error: "Chưa đến lượt của bạn!", sentAt: now
-        });
-        return;
-      }
-      const res = validateWordChainMove(room.currentWord, data.word, room.usedWords);
-      if (!res.ok) {
-        hub.sendToUser(senderId, {
-          event: "activity", roomKey: access.roomKey, groupId: access.groupId || null,
-          activity: "wordchain", action: "error", error: res.reason, sentAt: now
-        });
-        return;
-      }
-      room.currentWord = res.word;
-      room.usedWords.push(res.word);
-      room.history.push({ word: res.word, userId: senderId, name: senderLite.displayName, ts: now });
-      if (room.history.length > 60) room.history.shift();
-      room.turnIndex = (room.turnIndex + 1) % room.aliveIds.length;
-      room.currentTurnUserId = room.aliveIds[room.turnIndex];
-      room.turnDeadline = now + WORDCHAIN_TURN_MS;
-      room.lastError = null;
-      room.updatedAt = now;
-      broadcastRoom(hub, access, room, "state", senderId);
-      return;
-    }
-    if (action === "timeout") {
-      if (room.status !== "playing") return;
-      if (now < room.turnDeadline - 500) return;
-      const loserId = room.currentTurnUserId;
-      room.aliveIds = room.aliveIds.filter((id) => id !== loserId);
-      if (room.aliveIds.length <= 1) {
-        const winnerId = room.aliveIds[0] || null;
-        const winnerName = winnerId ? safeDisplayName(hub, winnerId) : "Không có";
-        room.status = "finished";
-        room.winnerId = winnerId;
-        room.winnerName = winnerName;
-        room.currentTurnUserId = null;
-        room.updatedAt = now;
-        const scores = room.players.map((p) => ({
-          userId: p.userId,
-          name: p.displayName,
-          score: room.history.filter((h) => h.userId === p.userId).length,
-          won: p.userId === winnerId
-        }));
-        broadcastRoom(hub, access, room, "state", senderId);
-        recordGameResult(
-          hub, access, "wordchain", winnerId, winnerName,
-          `${winnerName} thắng Nối từ (${room.usedWords.length - 1} từ đã nối)!`,
-          scores, winnerId || senderId, { activity: "wordchain" }
-        );
-      } else {
-        room.turnIndex = room.turnIndex % room.aliveIds.length;
-        room.currentTurnUserId = room.aliveIds[room.turnIndex];
-        room.turnDeadline = now + WORDCHAIN_TURN_MS;
-        room.updatedAt = now;
-        broadcastRoom(hub, access, room, "state", senderId);
-      }
-    }
-    return;
-  }
-
-  // ==================== 5. DRAW & GUESS (Vẽ đoán chữ) ====================
-  if (activity === "drawguess") {
-    let room = hub.activityRooms.get(slotKey);
-    const pickWord = (used = []) => {
-      const pool = DRAW_WORDS_BANK.filter((w) => !used.includes(w.word));
-      return pickRandom(pool.length ? pool : DRAW_WORDS_BANK);
-    };
-    const startNextRound = (r) => {
-      const chosen = pickWord(r.usedWords);
-      r.usedWords.push(chosen.word);
-      r.drawerIndex = (r.drawerIndex + 1) % r.players.length;
-      r.drawerId = r.players[r.drawerIndex].userId;
-      r.drawerName = r.players[r.drawerIndex].displayName;
-      r.secretWord = chosen.word;
-      r.category = chosen.cat;
-      r.hintsRevealed = 0;
-      r.strokes = [];
-      r.guessedIds = [];
-      r.guesses = [];
-      r.round += 1;
-      r.status = "drawing";
-      r.roundDeadline = Date.now() + DRAWGUESS_ROUND_MS;
-      r.updatedAt = Date.now();
-    };
-    const finishDrawGuess = (r, actorId) => {
-      r.status = "finished";
-      r.updatedAt = Date.now();
-      const sorted = [...r.players].map((p) => ({
-        userId: p.userId,
-        name: p.displayName,
-        score: Number(r.scores[p.userId] || 0),
-        won: false
-      })).sort((a, b) => b.score - a.score);
-      const top = sorted[0];
-      const isTie = sorted.length > 1 && sorted[0].score === sorted[1].score;
-      const winnerId = (!isTie && top && top.score > 0) ? top.userId : null;
-      const winnerName = winnerId ? top.name : "Hòa";
-      if (winnerId && top) top.won = true;
-      r.winnerId = winnerId;
-      r.winnerName = winnerName;
-      broadcastRoom(hub, access, r, "state", actorId);
-      recordGameResult(
-        hub, access, "drawguess", winnerId, winnerName,
-        winnerId ? `${winnerName} thắng Vẽ đoán chữ (${top.score} điểm)!` : "Ván Vẽ đoán chữ kết thúc hòa!",
-        sorted, winnerId || actorId, { activity: "drawguess" }
-      );
-    };
-
-    if (action === "start") {
-      const players = access.peerId
-        ? [safeUserLite(hub, senderId), safeUserLite(hub, access.peerId)]
-        : [senderLite];
-      const totalRounds = Math.max(2, Math.min(6, Number(data.totalRounds || (access.peerId ? 4 : 4))));
-      const scores = {};
-      for (const p of players) scores[p.userId] = 0;
-      room = {
-        activity: "drawguess",
-        roomKey: access.roomKey,
-        groupId: access.groupId,
-        hostUserId: senderId,
-        status: "drawing",
-        players,
-        scores,
-        drawerIndex: -1,
-        drawerId: "",
-        drawerName: "",
-        round: 0,
-        totalRounds,
-        secretWord: "",
-        category: "",
-        hintsRevealed: 0,
-        usedWords: [],
-        strokes: [],
-        guessedIds: [],
-        guesses: [],
-        roundDeadline: 0,
-        winnerId: null,
-        winnerName: null,
-        updatedAt: now
-      };
-      startNextRound(room);
-      hub.activityRooms.set(slotKey, room);
-      broadcastRoom(hub, access, room, "state", senderId);
-      return;
-    }
-    if (!room) return;
-    if (action === "join") {
-      if (!room.players.some((p) => p.userId === senderId)) {
-        room.players.push(senderLite);
-        room.scores[senderId] = room.scores[senderId] || 0;
-        room.updatedAt = now;
-        broadcastRoom(hub, access, room, "state", senderId);
-      }
-      return;
-    }
-    if (action === "strokes") {
-      if (room.status !== "drawing" || senderId !== room.drawerId) return;
-      const incoming = sanitizeStrokes(data.strokes);
-      if (!incoming.length) return;
-      for (const st of incoming) room.strokes.push(st);
-      if (room.strokes.length > MAX_STROKES) room.strokes.splice(0, room.strokes.length - MAX_STROKES);
-      room.updatedAt = now;
-      for (const uid of access.targets) {
-        if (uid === senderId) continue;
-        hub.sendToUser(uid, {
-          event: "activity", roomKey: access.roomKey, groupId: access.groupId || null,
-          activity: "drawguess", action: "strokes", fromUserId: senderId, fromDisplayName: senderLite.displayName,
-          strokes: incoming, sentAt: now
-        });
-      }
-      return;
-    }
-    if (action === "undo" && senderId === room.drawerId && room.status === "drawing") {
-      room.strokes.pop();
-      room.updatedAt = now;
-      broadcastRoom(hub, access, room, "state", senderId);
-      return;
-    }
-    if (action === "clear" && senderId === room.drawerId && room.status === "drawing") {
-      room.strokes = [];
-      room.updatedAt = now;
-      broadcastRoom(hub, access, room, "state", senderId);
-      return;
-    }
-    if (action === "reveal_hint" && senderId === room.drawerId && room.status === "drawing") {
-      room.hintsRevealed = Math.min(3, (room.hintsRevealed || 0) + 1);
-      room.updatedAt = now;
-      broadcastRoom(hub, access, room, "state", senderId);
-      return;
-    }
-    if (action === "guess" && room.status === "drawing") {
-      if (senderId === room.drawerId || room.guessedIds.includes(senderId)) return;
-      const text = String(data.text || "").trim().slice(0, 60);
-      if (!text) return;
-      if (!room.players.some((p) => p.userId === senderId)) {
-        room.players.push(senderLite);
-        room.scores[senderId] = room.scores[senderId] || 0;
-      }
-      const normGuess = normalizeGuess(text);
-      const normTarget = normalizeGuess(room.secretWord);
-      const exactMatch = normGuess === normTarget || stripViAccents(normGuess) === stripViAccents(normTarget);
-      if (exactMatch) {
-        const remainFrac = Math.max(0, Math.min(1, (room.roundDeadline - now) / DRAWGUESS_ROUND_MS));
-        const pts = Math.round(100 + remainFrac * 200);
-        room.guessedIds.push(senderId);
-        room.scores[senderId] = Number(room.scores[senderId] || 0) + pts;
-        room.scores[room.drawerId] = Number(room.scores[room.drawerId] || 0) + 100;
-        room.guesses.push({ userId: senderId, name: senderLite.displayName, text: `🎉 Đã đoán đúng! (+${pts})`, correct: true, ts: now });
-        const guessersCount = Math.max(1, room.players.length - 1);
-        if (room.guessedIds.length >= guessersCount) {
-          room.status = "round_end";
-        }
-      } else {
-        room.guesses.push({ userId: senderId, name: senderLite.displayName, text, correct: false, ts: now });
-      }
-      if (room.guesses.length > 25) room.guesses.shift();
-      room.updatedAt = now;
-      broadcastRoom(hub, access, room, "state", senderId);
-      return;
-    }
-    if (action === "skip_round" && senderId === room.drawerId && room.status === "drawing") {
-      room.status = "round_end";
-      room.updatedAt = now;
-      broadcastRoom(hub, access, room, "state", senderId);
-      return;
-    }
-    if (action === "timeout" && room.status === "drawing") {
-      if (now < room.roundDeadline - 500) return;
-      room.status = "round_end";
-      room.updatedAt = now;
-      broadcastRoom(hub, access, room, "state", senderId);
-      return;
-    }
-    if (action === "next_round") {
-      if (room.status !== "round_end") return;
-      if (room.round >= room.totalRounds) finishDrawGuess(room, senderId);
-      else {
-        startNextRound(room);
-        broadcastRoom(hub, access, room, "state", senderId);
-      }
-      return;
-    }
-    if (action === "finish") {
-      if (room.status === "finished") return;
-      finishDrawGuess(room, senderId);
-    }
-    return;
-  }
-
-  // ==================== 6. WHEEL (Vòng quay quyết định) ====================
+  // ==================== 4. WHEEL (Vòng quay quyết định) ====================
   if (activity === "wheel") {
     let room = hub.activityRooms.get(slotKey);
     const sanitizeOptions = (opts) => (Array.isArray(opts) ? opts : [])
