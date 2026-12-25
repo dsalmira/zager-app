@@ -418,6 +418,7 @@ fun GroupChatScreen(
 
     val zc = com.zager.app.ui.theme.LocalZagerColors.current
     var showGroupMoreMenu by remember { mutableStateOf(false) }
+    var showAttachDrawer by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -474,7 +475,10 @@ fun GroupChatScreen(
                         }
                         DropdownMenu(
                             expanded = showGroupMoreMenu,
-                            onDismissRequest = { showGroupMoreMenu = false }
+                            onDismissRequest = { showGroupMoreMenu = false },
+                            shape = RoundedCornerShape(20.dp),
+                            containerColor = zc.glassSurfaceStrong,
+                            border = BorderStroke(1.dp, zc.glassBorderStrong)
                         ) {
                             DropdownMenuItem(
                                 text = { Text("Nghe chung") },
@@ -508,8 +512,7 @@ fun GroupChatScreen(
         },
         bottomBar = {
             Surface(
-                color = zc.glassSurfaceStrong,
-                border = BorderStroke(1.dp, zc.glassBorder),
+                color = Color.Transparent,
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
@@ -649,87 +652,64 @@ fun GroupChatScreen(
                         }
                     }
                 } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box {
-                            IconButton(onClick = { showAttachMenu = true }) {
-                                Icon(Icons.Rounded.AddCircleOutline, contentDescription = "Đính kèm")
+                    ZagerFloatingComposer(
+                        value = text,
+                        onValueChange = { text = it },
+                        placeholder = "Nhắn trong ${group.name}...",
+                        drawerOpen = showAttachDrawer,
+                        onToggleDrawer = { showAttachDrawer = !showAttachDrawer },
+                        drawerItems = listOf(
+                            ZagerAttachOption("🖼️", "Ảnh/Video") {
+                                showAttachDrawer = false
+                                mediaPicker.launch(arrayOf("image/*", "video/*"))
+                            },
+                            ZagerAttachOption("📎", "Tệp tin") {
+                                showAttachDrawer = false
+                                filePicker.launch("*/*")
+                            },
+                            ZagerAttachOption("🎮", "Hoạt động") {
+                                showAttachDrawer = false
+                                showActivityPicker = true
+                            },
+                            ZagerAttachOption("📊", "Bình chọn") {
+                                showAttachDrawer = false
+                                onRefreshPolls()
+                                showPollsDialog = true
+                            },
+                            ZagerAttachOption("🎭", "Sticker") {
+                                showAttachDrawer = false
+                                showStickerDialog = true
+                            },
+                            ZagerAttachOption("😊", "Emoji") {
+                                showAttachDrawer = false
+                                showEmojiBar = !showEmojiBar
+                            },
+                            ZagerAttachOption("⏰", "Hẹn giờ") {
+                                showAttachDrawer = false
+                                showScheduleDialog = true
+                            },
+                            ZagerAttachOption("🎧", "Nghe chung") {
+                                showAttachDrawer = false
+                                showListenPicker = true
                             }
-                            DropdownMenu(expanded = showAttachMenu, onDismissRequest = { showAttachMenu = false }) {
-                                DropdownMenuItem(
-                                    text = { Text("Ảnh & Video (chọn nhiều)") },
-                                    leadingIcon = { Icon(Icons.Rounded.Image, null) },
-                                    onClick = { showAttachMenu = false; mediaPicker.launch(arrayOf("image/*", "video/*")) }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Gửi tệp") },
-                                    leadingIcon = { Icon(Icons.Rounded.AttachFile, null) },
-                                    onClick = { showAttachMenu = false; filePicker.launch("*/*") }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("🎭 Sticker") },
-                                    onClick = { showAttachMenu = false; showStickerDialog = true }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("⏰ Hẹn giờ gửi") },
-                                    onClick = { showAttachMenu = false; showScheduleDialog = true }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("📊 Bình chọn nhóm") },
-                                    onClick = { showAttachMenu = false; onRefreshPolls(); showPollsDialog = true }
-                                )
+                        ),
+                        onSend = {
+                            val clean = text.trim()
+                            if (clean.isNotEmpty()) {
+                                onSendText(clean, replyingTo?.id)
+                                text = ""
+                                replyingTo = null
+                                showEmojiBar = false
+                                showAttachDrawer = false
                             }
+                        },
+                        onMicClick = {
+                            showAttachDrawer = false
+                            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                            if (granted) startVoiceRecording()
+                            else audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         }
-                        IconButton(onClick = { showEmojiBar = !showEmojiBar }) {
-                            Icon(Icons.Rounded.EmojiEmotions, contentDescription = "Emoji", tint = if (showEmojiBar) bubbleAccent else MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        IconButton(onClick = { showActivityPicker = true }, modifier = Modifier.size(36.dp)) {
-                            Text("🎮", fontSize = 18.sp)
-                        }
-                        OutlinedTextField(
-                            value = text,
-                            onValueChange = { text = it },
-                            modifier = Modifier.weight(1f),
-                            placeholder = { Text("Nhắn trong ${group.name}") },
-                            maxLines = 4,
-                            shape = RoundedCornerShape(999.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                unfocusedContainerColor = zc.glassSurfaceAlt,
-                                focusedContainerColor = zc.glassSurfaceAlt,
-                                unfocusedBorderColor = zc.glassBorder,
-                                focusedBorderColor = zc.accentText.copy(alpha = 0.65f)
-                            )
-                        )
-                        if (text.isBlank()) {
-                            IconButton(
-                                onClick = {
-                                    val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                                    if (granted) startVoiceRecording()
-                                    else audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                }
-                            ) {
-                                Icon(Icons.Rounded.Mic, contentDescription = "Ghi âm")
-                            }
-                        } else {
-                            IconButton(
-                                onClick = {
-                                    val clean = text.trim()
-                                    if (clean.isNotEmpty()) {
-                                        onSendText(clean, replyingTo?.id)
-                                        text = ""
-                                        replyingTo = null
-                                        showEmojiBar = false
-                                    }
-                                }
-                            ) {
-                                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Gửi", tint = bubbleAccent)
-                            }
-                        }
-                    }
+                    )
                 }
             }
             }

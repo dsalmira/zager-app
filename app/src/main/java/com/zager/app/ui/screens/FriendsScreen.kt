@@ -359,57 +359,52 @@ fun FriendsScreen(
                         Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        FilterChip(
+                        ZagerFilterPill(
+                            label = "Tất cả",
                             selected = !unreadOnly && !groupsOnly && !attachmentsOnly && activeFolderId == null,
-                            onClick = { unreadOnly = false; groupsOnly = false; attachmentsOnly = false; activeFolderId = null },
-                            shape = RoundedCornerShape(999.dp),
-                            label = { Text("Tất cả") }
+                            onClick = { unreadOnly = false; groupsOnly = false; attachmentsOnly = false; activeFolderId = null }
                         )
-                        FilterChip(
+                        ZagerFilterPill(
+                            label = "Chưa đọc",
                             selected = unreadOnly,
-                            onClick = { unreadOnly = !unreadOnly; if (unreadOnly) groupsOnly = false },
-                            shape = RoundedCornerShape(999.dp),
-                            label = { Text("Chưa đọc") }
+                            onClick = { unreadOnly = !unreadOnly; if (unreadOnly) groupsOnly = false }
                         )
-                        FilterChip(
+                        ZagerFilterPill(
+                            label = "Nhóm",
                             selected = groupsOnly,
-                            onClick = { groupsOnly = !groupsOnly; if (groupsOnly) unreadOnly = false },
-                            shape = RoundedCornerShape(999.dp),
-                            label = { Text("Nhóm") }
+                            onClick = { groupsOnly = !groupsOnly; if (groupsOnly) unreadOnly = false }
                         )
-                        FilterChip(
+                        ZagerFilterPill(
+                            label = "Có tệp",
                             selected = attachmentsOnly,
-                            onClick = { attachmentsOnly = !attachmentsOnly },
-                            shape = RoundedCornerShape(999.dp),
-                            label = { Text("Có tệp") }
+                            onClick = { attachmentsOnly = !attachmentsOnly }
                         )
                         folders.forEach { fld ->
-                            FilterChip(
+                            ZagerFilterPill(
+                                label = "📂 ${fld.name}",
                                 selected = activeFolderId == fld.id,
                                 onClick = { activeFolderId = if (activeFolderId == fld.id) null else fld.id },
-                                shape = RoundedCornerShape(999.dp),
-                                label = { Text("📂 ${fld.name}") },
-                                trailingIcon = {
+                                trailing = {
                                     Text(
                                         "✕",
-                                        fontSize = 12.sp,
+                                        fontSize = 11.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier
                                             .clip(CircleShape)
                                             .clickable { confirmDeleteFolder = fld }
-                                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                                            .padding(horizontal = 2.dp)
                                     )
                                 }
                             )
                         }
-                        FilterChip(
+                        ZagerFilterPill(
+                            label = "+ Thư mục",
                             selected = false,
-                            onClick = { showCreateFolder = true },
-                            shape = RoundedCornerShape(999.dp),
-                            label = { Text("+ Thư mục") }
+                            dashed = true,
+                            onClick = { showCreateFolder = true }
                         )
                     }
                 }

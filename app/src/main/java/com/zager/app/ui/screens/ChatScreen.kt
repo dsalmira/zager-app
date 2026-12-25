@@ -527,6 +527,7 @@ fun ChatScreen(
 
     val zc = com.zager.app.ui.theme.LocalZagerColors.current
     var showChatMoreMenu by remember { mutableStateOf(false) }
+    var showAttachDrawer by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = chatBackground ?: MaterialTheme.colorScheme.background,
@@ -592,7 +593,10 @@ fun ChatScreen(
                         }
                         DropdownMenu(
                             expanded = showChatMoreMenu,
-                            onDismissRequest = { showChatMoreMenu = false }
+                            onDismissRequest = { showChatMoreMenu = false },
+                            shape = RoundedCornerShape(20.dp),
+                            containerColor = zc.glassSurfaceStrong,
+                            border = BorderStroke(1.dp, zc.glassBorderStrong)
                         ) {
                             DropdownMenuItem(
                                 text = { Text("Nghe chung") },
@@ -626,8 +630,7 @@ fun ChatScreen(
         },
         bottomBar = {
             Surface(
-                color = zc.glassSurfaceStrong,
-                border = BorderStroke(1.dp, zc.glassBorder),
+                color = Color.Transparent,
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
@@ -840,122 +843,49 @@ fun ChatScreen(
                                 )
                             }
                         }
-                    } else Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(onClick = { showAttachSheet = true }) {
-                            Icon(imageVector = Icons.Rounded.AttachFile, contentDescription = "Đính kèm", tint = MaterialTheme.colorScheme.primary)
-                        }
-                        IconButton(onClick = { showEmojiBar = !showEmojiBar }) {
-                            Icon(imageVector = Icons.Rounded.EmojiEmotions, contentDescription = "Emoji", tint = if (showEmojiBar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        IconButton(onClick = { showActivityPicker = true }, modifier = Modifier.size(36.dp)) {
-                            Text("🎮", fontSize = 18.sp)
-                        }
-
-                        OutlinedTextField(
-                            value = inputText,
-                            onValueChange = { inputText = it; onDraftChange(it); onTypingChanged(it.isNotBlank()) },
-                            placeholder = { Text("Nhắn tin...") },
-                            maxLines = 4,
-                            shape = RoundedCornerShape(999.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                unfocusedContainerColor = zc.glassSurfaceAlt,
-                                focusedContainerColor = zc.glassSurfaceAlt,
-                                unfocusedBorderColor = zc.glassBorder,
-                                focusedBorderColor = zc.accentText.copy(alpha = 0.65f)
-                            ),
-                            modifier = Modifier.weight(1f)
-                        )
-
-                        Spacer(modifier = Modifier.width(8.dp))
-
-                        if (inputText.isNotBlank()) {
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .background(zc.accentBrush)
-                                    .clickable {
-                                        onSendText(inputText.trim(), replyMessage?.id)
-                                        inputText = ""
-                                        onDraftChange("")
-                                        replyMessage = null
-                                        showEmojiBar = false
-                                        onTypingChanged(false)
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Send,
-                                    contentDescription = "Gửi",
-                                    tint = zc.onAccent,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                    } else ZagerFloatingComposer(
+                        value = inputText,
+                        onValueChange = { inputText = it; onDraftChange(it); onTypingChanged(it.isNotBlank()) },
+                        placeholder = "Nhắn tin...",
+                        drawerOpen = showAttachDrawer,
+                        onToggleDrawer = { showAttachDrawer = !showAttachDrawer },
+                        drawerItems = listOf(
+                            ZagerAttachOption("🖼️", "Ảnh/Video") {
+                                showAttachDrawer = false
+                                showAttachSheet = true
+                            },
+                            ZagerAttachOption("🎮", "Hoạt động") {
+                                showAttachDrawer = false
+                                showActivityPicker = true
+                            },
+                            ZagerAttachOption("😊", "Emoji") {
+                                showAttachDrawer = false
+                                showEmojiBar = !showEmojiBar
+                            },
+                            ZagerAttachOption("🎧", "Nghe chung") {
+                                showAttachDrawer = false
+                                showListenPicker = true
                             }
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    .pointerInput(Unit) {
-                                        detectDragGestures(
-                                            onDragStart = {
-                                                micDragX = 0f
-                                                micDragY = 0f
-                                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                                                    startAudioRecording()
-                                                } else {
-                                                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                                }
-                                            },
-                                            onDragEnd = {
-                                                if (recording && !recordingLocked) {
-                                                    if (micDragX < -110f) cancelVoiceRecording()
-                                                    else stopRecordingForPreview()
-                                                }
-                                                micDragX = 0f
-                                                micDragY = 0f
-                                            },
-                                            onDragCancel = {
-                                                if (recording && !recordingLocked) cancelVoiceRecording()
-                                                micDragX = 0f
-                                                micDragY = 0f
-                                            }
-                                        ) { change, amt ->
-                                            change.consume()
-                                            micDragX += amt.x
-                                            micDragY += amt.y
-                                            if (micDragY < -80f && recording) {
-                                                recordingLocked = true
-                                            } else if (micDragX < -120f && recording) {
-                                                cancelVoiceRecording()
-                                            }
-                                        }
-                                    }
-                                    .clickable {
-                                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                                            recordingLocked = true
-                                            startAudioRecording()
-                                        } else {
-                                            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                        }
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Mic,
-                                    contentDescription = "Ghi âm (chạm hoặc giữ kéo trái hủy / kéo lên khóa)",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(21.dp)
-                                )
+                        ),
+                        onSend = {
+                            onSendText(inputText.trim(), replyMessage?.id)
+                            inputText = ""
+                            onDraftChange("")
+                            replyMessage = null
+                            showEmojiBar = false
+                            showAttachDrawer = false
+                            onTypingChanged(false)
+                        },
+                        onMicClick = {
+                            showAttachDrawer = false
+                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                recordingLocked = true
+                                startAudioRecording()
+                            } else {
+                                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                             }
                         }
-                    }
+                    )
                 }
             }
         }
@@ -1867,11 +1797,13 @@ private fun MessageBubble(
 ) {
     val zc = com.zager.app.ui.theme.LocalZagerColors.current
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
-    val bubbleColor = if (isMe) myBubbleColor else zc.bubbleOther
+    val useGradientBubble = isMe && myBubbleColor == MaterialTheme.colorScheme.primary
+    val bubbleBrush = if (useGradientBubble) zc.accentBrush else androidx.compose.ui.graphics.SolidColor(if (isMe) myBubbleColor else zc.bubbleOther)
     val isLightBubble = if (isMe) {
-        (0.299f * myBubbleColor.red + 0.587f * myBubbleColor.green + 0.114f * myBubbleColor.blue) > 0.55f
+        if (useGradientBubble) true
+        else (0.299f * myBubbleColor.red + 0.587f * myBubbleColor.green + 0.114f * myBubbleColor.blue) > 0.55f
     } else false
-    val textColor = if (isMe) (if (isLightBubble) Color(0xFF061318) else Color.White) else MaterialTheme.colorScheme.onSurface
+    val textColor = if (isMe) (if (useGradientBubble) zc.onAccent else if (isLightBubble) Color(0xFF061318) else Color.White) else MaterialTheme.colorScheme.onSurface
     var bubbleBounds by remember { mutableStateOf<Rect?>(null) }
     var showHeartBurst by remember { mutableStateOf(false) }
     val heartScale by androidx.compose.animation.core.animateFloatAsState(
@@ -1902,11 +1834,18 @@ private fun MessageBubble(
                     RoundedCornerShape(
                         topStart = 18.dp,
                         topEnd = 18.dp,
-                        bottomStart = if (isMe) 18.dp else 4.dp,
-                        bottomEnd = if (isMe) 4.dp else 18.dp
+                        bottomStart = if (isMe) 18.dp else 6.dp,
+                        bottomEnd = if (isMe) 6.dp else 18.dp
                     )
                 )
-                .background(bubbleColor)
+                .background(bubbleBrush)
+                .then(
+                    if (!isMe) Modifier.border(
+                        1.dp,
+                        zc.bubbleOtherBorder,
+                        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 6.dp, bottomEnd = 18.dp)
+                    ) else Modifier
+                )
                 .combinedClickable(
                     onClick = {},
                     onDoubleClick = {

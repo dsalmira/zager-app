@@ -80,20 +80,18 @@ fun CallHistoryScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    FilterChip(
+                    ZagerFilterPill(
+                        label = "Tất cả (${history.size})",
                         selected = !missedOnly,
-                        onClick = { missedOnly = false },
-                        shape = RoundedCornerShape(999.dp),
-                        label = { Text("Tất cả (${history.size})") }
+                        onClick = { missedOnly = false }
                     )
-                    FilterChip(
+                    ZagerFilterPill(
+                        label = "Cuộc gọi nhỡ ($missedCount)",
                         selected = missedOnly,
-                        onClick = { missedOnly = !missedOnly },
-                        shape = RoundedCornerShape(999.dp),
-                        label = { Text("Cuộc gọi nhỡ ($missedCount)") }
+                        onClick = { missedOnly = !missedOnly }
                     )
                 }
 

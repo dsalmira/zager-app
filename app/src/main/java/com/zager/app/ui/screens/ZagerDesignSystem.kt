@@ -1,14 +1,25 @@
 package com.zager.app.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.rotate
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -510,6 +521,280 @@ fun ZagerEmptyState(
         if (!actionLabel.isNullOrBlank() && onAction != null) {
             Spacer(Modifier.height(4.dp))
             ZagerGradientButton(text = actionLabel, onClick = onAction, height = 42.dp, cornerRadius = 999.dp)
+        }
+    }
+}
+
+/** Exact demo pill filter chip (replaces chunky default M3 grey-purple FilterChip). */
+@Composable
+fun ZagerFilterPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    dashed: Boolean = false,
+    trailing: (@Composable () -> Unit)? = null
+) {
+    val zc = LocalZagerColors.current
+    val shape = RoundedCornerShape(999.dp)
+    val bg = if (selected) zc.accentSoft else if (dashed) Color.Transparent else zc.glassSurface
+    val borderColor = when {
+        selected -> zc.accent.copy(alpha = 0.50f)
+        dashed -> zc.glassBorderStrong
+        else -> zc.glassBorder
+    }
+    val fg = if (selected) zc.accentText else MaterialTheme.colorScheme.onSurfaceVariant
+    Surface(
+        modifier = modifier
+            .clip(shape)
+            .clickable(onClick = onClick),
+        shape = shape,
+        color = bg,
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = fg,
+                maxLines = 1
+            )
+            if (trailing != null) trailing()
+        }
+    }
+}
+
+/** Grouped settings chevron row matching the interactive demo. */
+@Composable
+fun ZagerSettingChevronRow(
+    emoji: String,
+    title: String,
+    subtitle: String? = null,
+    danger: Boolean = false,
+    showDivider: Boolean = true,
+    onClick: () -> Unit
+) {
+    val zc = LocalZagerColors.current
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(emoji, fontSize = 18.sp)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = if (danger) zc.danger else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = zc.subtleText,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        if (showDivider) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 46.dp, end = 16.dp)
+                    .height(1.dp)
+                    .background(zc.glassBorder)
+            )
+        }
+    }
+}
+
+data class ZagerAttachOption(
+    val emoji: String,
+    val label: String,
+    val onClick: () -> Unit
+)
+
+/** Exact demo floating single-pill composer with expandable 4-tile glass drawer. */
+@Composable
+fun ZagerFloatingComposer(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    drawerOpen: Boolean,
+    onToggleDrawer: () -> Unit,
+    drawerItems: List<ZagerAttachOption>,
+    onSend: () -> Unit,
+    onMicClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val zc = LocalZagerColors.current
+    val plusRotation by animateFloatAsState(
+        targetValue = if (drawerOpen) 45f else 0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "plus_rot"
+    )
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        AnimatedVisibility(
+            visible = drawerOpen,
+            enter = fadeIn(tween(140)) + expandVertically(tween(180)),
+            exit = fadeOut(tween(120)) + shrinkVertically(tween(160))
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                color = zc.glassSurfaceStrong,
+                border = BorderStroke(1.dp, zc.glassBorderStrong),
+                shadowElevation = 14.dp
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    drawerItems.chunked(4).forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowItems.forEach { item ->
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(zc.glassSurfaceAlt)
+                                        .border(1.dp, zc.glassBorder, RoundedCornerShape(14.dp))
+                                        .clickable { item.onClick() }
+                                        .padding(vertical = 10.dp, horizontal = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(item.emoji, fontSize = 18.sp)
+                                    Text(
+                                        text = item.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            repeat((4 - rowItems.size).coerceAtLeast(0)) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .shadow(
+                    elevation = if (zc.isDark) 16.dp else 10.dp,
+                    shape = RoundedCornerShape(999.dp),
+                    ambientColor = Color.Black.copy(alpha = if (zc.isDark) 0.45f else 0.14f),
+                    spotColor = Color.Black.copy(alpha = if (zc.isDark) 0.45f else 0.14f)
+                ),
+            shape = RoundedCornerShape(999.dp),
+            color = zc.pillNav,
+            border = BorderStroke(1.dp, zc.glassBorderStrong)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(if (drawerOpen) zc.accentSoft else zc.glassSurfaceAlt)
+                        .border(1.dp, if (drawerOpen) zc.accent.copy(alpha = 0.45f) else zc.glassBorder, CircleShape)
+                        .clickable { onToggleDrawer() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Đính kèm",
+                        tint = if (drawerOpen) zc.accentText else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .rotate(plusRotation)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 2.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (value.isEmpty()) {
+                        Text(
+                            text = placeholder,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BasicTextField(
+                        value = value,
+                        onValueChange = onValueChange,
+                        maxLines = 4,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        cursorBrush = SolidColor(zc.accentText),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(zc.accentBrush)
+                        .clickable {
+                            if (value.isNotBlank()) onSend() else onMicClick()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (value.isNotBlank()) Icons.AutoMirrored.Rounded.ArrowForward else Icons.Rounded.Mic,
+                        contentDescription = if (value.isNotBlank()) "Gửi" else "Ghi âm",
+                        tint = zc.onAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
         }
     }
 }

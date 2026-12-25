@@ -389,40 +389,57 @@ fun GameResultChatCard(
     rawContent: String,
     onRematch: (activity: String, rematchExtras: JSONObject) -> Unit
 ) {
+    val zc = com.zager.app.ui.theme.LocalZagerColors.current
     val card = remember(rawContent) { parseGameResultCard(rawContent) }
     val meta = metaFor(card.activity)
     val supported = remember(card.activity) { ZAGER_ACTIVITIES.any { it.id == card.activity } }
     Box(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
         Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = Color(0xFF0F172A),
-            border = BorderStroke(1.dp, Color(0xFF22D3EE).copy(alpha = 0.4f)),
+            shape = RoundedCornerShape(20.dp),
+            color = zc.glassSurface,
+            border = BorderStroke(1.dp, zc.glassBorderStrong),
             modifier = Modifier.fillMaxWidth(0.92f)
         ) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("${meta.icon} ${card.title}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(
+                        "${meta.icon} ${card.title}",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f)
+                    )
                     if (supported) {
-                        Button(
-                            onClick = {
-                                val rem = runCatching { JSONObject(card.rematchJson) }.getOrDefault(JSONObject())
-                                val act = rem.optString("activity").ifBlank { card.activity }
-                                rem.put("rematch", true)
-                                if (act.isNotBlank()) onRematch(act, rem)
-                            },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                            modifier = Modifier.height(30.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF06B6D4))
+                        Spacer(Modifier.width(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = zc.accentSoft,
+                            border = BorderStroke(1.dp, zc.accent.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable {
+                                    val rem = runCatching { JSONObject(card.rematchJson) }.getOrDefault(JSONObject())
+                                    val act = rem.optString("activity").ifBlank { card.activity }
+                                    rem.put("rematch", true)
+                                    if (act.isNotBlank()) onRematch(act, rem)
+                                }
                         ) {
-                            Text("Chơi lại", fontSize = 12.sp, color = Color(0xFF071014), fontWeight = FontWeight.Bold)
+                            Text(
+                                "Chơi lại",
+                                fontSize = 12.sp,
+                                color = zc.accentText,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
                         }
                     }
                 }
-                Text(card.summary, color = Color(0xFFE2E8F0), fontSize = 13.sp)
+                Text(card.summary, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                 if (card.scores.isNotEmpty()) {
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -431,13 +448,15 @@ fun GameResultChatCard(
                         card.scores.forEach { s ->
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = if (s.won) Color(0xFFFBBF24).copy(alpha = 0.22f) else Color(0xFF1E293B)
+                                color = if (s.won) zc.warning.copy(alpha = 0.16f) else zc.glassSurfaceAlt,
+                                border = BorderStroke(1.dp, if (s.won) zc.warning.copy(alpha = 0.38f) else zc.glassBorder)
                             ) {
                                 Text(
                                     "${if (s.won) "🏆 " else ""}${s.name}: ${s.score}",
-                                    color = if (s.won) Color(0xFFFBBF24) else Color(0xFFCBD5E1),
+                                    color = if (s.won) zc.warning else MaterialTheme.colorScheme.onSurface,
                                     fontSize = 11.sp,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
                             }
                         }
