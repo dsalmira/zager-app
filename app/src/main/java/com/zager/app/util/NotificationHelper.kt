@@ -302,7 +302,8 @@ object NotificationHelper {
         timestamp: Long = System.currentTimeMillis(),
         avatarFileId: String? = null,
         messageId: String? = null,
-        groupId: String? = null
+        groupId: String? = null,
+        hideReply: Boolean = false
     ) {
         ensureChannels(context)
         if (!hasNotificationPermission(context)) return
@@ -380,7 +381,7 @@ object NotificationHelper {
             .setAutoCancel(true)
             .setContentIntent(contentPendingIntent)
 
-        if (!isGroup) {
+        if (!isGroup && !hideReply) {
             builder.setShortcutId(shortcutId)
             val replyIntent = Intent(context, ReplyMessageReceiver::class.java).apply { putExtra(EXTRA_OPEN_FRIEND_ID, friendId) }
             val replyPendingIntent = PendingIntent.getBroadcast(

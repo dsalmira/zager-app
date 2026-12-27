@@ -258,10 +258,34 @@ class ZagerPreferences(context: Context) {
         return nowLocked
     }
 
-    fun getChatLockPin(): String = prefs.getString(KEY_CHAT_LOCK_PIN, "") ?: ""
+    fun hasChatLockPin(): Boolean =
+        !prefs.getString(KEY_CHAT_LOCK_PIN_HASH, null).isNullOrBlank() ||
+            !prefs.getString(KEY_CHAT_LOCK_PIN, null).isNullOrBlank()
 
     fun setChatLockPin(pin: String) {
-        prefs.edit().putString(KEY_CHAT_LOCK_PIN, pin.trim()).apply()
+        val clean = pin.trim()
+        val editor = prefs.edit().remove(KEY_CHAT_LOCK_PIN)
+        if (clean.isBlank()) {
+            editor.remove(KEY_CHAT_LOCK_PIN_HASH).remove(KEY_CHAT_LOCK_PIN_SALT)
+        } else {
+            val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+            editor.putString(KEY_CHAT_LOCK_PIN_SALT, salt).putString(KEY_CHAT_LOCK_PIN_HASH, pinHash(clean, salt))
+        }
+        editor.apply()
+    }
+
+    fun verifyChatLockPin(pin: String): Boolean {
+        val clean = pin.trim()
+        val storedHash = prefs.getString(KEY_CHAT_LOCK_PIN_HASH, null)
+        val salt = prefs.getString(KEY_CHAT_LOCK_PIN_SALT, null)
+        if (!storedHash.isNullOrBlank() && !salt.isNullOrBlank()) {
+            val candidate = pinHash(clean, salt)
+            return MessageDigest.isEqual(storedHash.toByteArray(), candidate.toByteArray())
+        }
+        val legacyPlain = prefs.getString(KEY_CHAT_LOCK_PIN, null) ?: return false
+        val valid = MessageDigest.isEqual(legacyPlain.toByteArray(), clean.toByteArray())
+        if (valid) setChatLockPin(clean)
+        return valid
     }
 
     fun saveFriendAvatarFileId(friendId: String, avatarFileId: String?) {
@@ -298,6 +322,8 @@ class ZagerPreferences(context: Context) {
         private const val KEY_APP_PIN_SALT = "app_pin_salt"
         private const val KEY_LOCKED_CHATS = "locked_chat_keys"
         private const val KEY_CHAT_LOCK_PIN = "chat_lock_pin"
+        private const val KEY_CHAT_LOCK_PIN_HASH = "chat_lock_pin_sha256"
+        private const val KEY_CHAT_LOCK_PIN_SALT = "chat_lock_pin_salt"
         private const val KEY_DISMISSED_UPDATE_VERSION = "dismissed_update_version"
 
         private fun lastNotificationMessageKey(userId: String, friendId: String) =

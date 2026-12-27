@@ -79,8 +79,13 @@ class ZagerFirebaseMessagingService : FirebaseMessagingService() {
                     val friendId = rawFriendId ?: return
                     if (prefs.isChatMuted(friendId)) return
                     if (ZagerApp.isAppInForeground && ZagerApp.activeChatFriendId == friendId) return
+                    val isLocked = prefs.isChatLocked("dm:$friendId")
                     val title = data["title"] ?: "Tin nhắn Zager"
-                    val body = if (prefs.shouldHideChatPreview(friendId)) "Bạn có tin nhắn mới" else data["body"] ?: "Bạn có tin nhắn mới"
+                    val body = when {
+                        isLocked -> "🔒 Tin nhắn đã khóa"
+                        prefs.shouldHideChatPreview(friendId) -> "Bạn có tin nhắn mới"
+                        else -> data["body"] ?: "Bạn có tin nhắn mới"
+                    }
                     val messageId = data["messageId"]?.takeIf { it.isNotBlank() && it != "null" }
                     NotificationHelper.showMessageNotification(
                         context = applicationContext,
@@ -88,12 +93,14 @@ class ZagerFirebaseMessagingService : FirebaseMessagingService() {
                         messagePreview = body,
                         friendId = friendId,
                         avatarFileId = avatarFileId,
-                        messageId = messageId
+                        messageId = messageId,
+                        hideReply = isLocked
                     )
                 } else {
                     if (ZagerApp.isAppInForeground && ZagerApp.activeGroupId == groupId) return
+                    val isLocked = prefs.isChatLocked("group:$groupId")
                     val title = data["title"] ?: "Tin nhắn nhóm Zager"
-                    val body = data["body"] ?: "Bạn có tin nhắn nhóm mới"
+                    val body = if (isLocked) "🔒 Tin nhắn nhóm đã khóa" else data["body"] ?: "Bạn có tin nhắn nhóm mới"
                     val messageId = data["messageId"]?.takeIf { it.isNotBlank() && it != "null" }
                     NotificationHelper.showMessageNotification(
                         context = applicationContext,
@@ -102,7 +109,8 @@ class ZagerFirebaseMessagingService : FirebaseMessagingService() {
                         friendId = "group_$groupId",
                         avatarFileId = avatarFileId,
                         messageId = messageId,
-                        groupId = groupId
+                        groupId = groupId,
+                        hideReply = isLocked
                     )
                 }
             }

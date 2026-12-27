@@ -64,6 +64,7 @@ import com.zager.app.data.IncomingCallOffer
 import com.zager.app.data.IncomingP2PFileOffer
 import com.zager.app.data.MessageReaction
 import com.zager.app.data.MessageType
+import com.zager.app.data.OutboxItem
 import com.zager.app.data.RealtimeEvent
 import com.zager.app.data.ServerAppConfig
 import com.zager.app.data.SystemBroadcast
@@ -93,6 +94,7 @@ import com.zager.app.util.ZagerBackgroundService
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import org.json.JSONObject
@@ -315,6 +317,7 @@ private fun ZagerOnlineApp(
     var groupPolls by remember { mutableStateOf<List<com.zager.app.data.GroupPoll>>(emptyList()) }
     var groupReadReceipts by remember { mutableStateOf<List<com.zager.app.data.GroupReadReceipt>>(emptyList()) }
     var lockedChatKeys by remember { mutableStateOf(prefs.getLockedChatKeys()) }
+    val outboxWakeFlow = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
     var pendingUnlockTarget by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     var settingNewChatPinFor by remember { mutableStateOf<String?>(null) }
     var privacySettings by remember { mutableStateOf(com.zager.app.data.PrivacySettings()) }
@@ -620,7 +623,17 @@ private fun ZagerOnlineApp(
 
     fun refreshGroupsList() {
         val tok = authToken ?: return
-        scope.launch { api.getGroups(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { groups = it } }
+        val uid = currentUser?.id
+        scope.launch {
+            api.getGroups(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { loaded ->
+                groups = loaded
+                if (uid != null) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        ZagerApp.localDb.saveGroups(uid, loaded)
+                    }
+                }
+            }
+        }
     }
 
     var groupParentRoute by remember { mutableStateOf<ZagerRoute>(ZagerRoute.Friends) }
@@ -640,7 +653,7 @@ private fun ZagerOnlineApp(
     }
 
     fun openWithLockCheck(chatKey: String, label: String, action: () -> Unit) {
-        if (chatKey in lockedChatKeys && prefs.getChatLockPin().isNotBlank()) {
+        if (chatKey in lockedChatKeys && prefs.hasChatLockPin()) {
             pendingUnlockTarget = label to action
         } else {
             action()
@@ -648,9 +661,9 @@ private fun ZagerOnlineApp(
     }
 
     fun toggleChatLock(chatKey: String) {
-        if (chatKey !in lockedChatKeys && prefs.getChatLockPin().isBlank()) {
+        if (chatKey !in lockedChatKeys && !prefs.hasChatLockPin()) {
             settingNewChatPinFor = chatKey
-        } else if (chatKey in lockedChatKeys && prefs.getChatLockPin().isNotBlank()) {
+        } else if (chatKey in lockedChatKeys && prefs.hasChatLockPin()) {
             pendingUnlockTarget = "gỡ khóa đoạn chat" to {
                 prefs.toggleChatLocked(chatKey)
                 lockedChatKeys = prefs.getLockedChatKeys()
@@ -665,16 +678,68 @@ private fun ZagerOnlineApp(
 
     fun openGroupChat(group: GroupInfo, fromRoute: ZagerRoute) {
         val tok = authToken ?: return
+        val uid = currentUser?.id ?: return
         groupParentRoute = fromRoute
         route = ZagerRoute.GroupChat(group.id)
         groupMessages = emptyList()
         groupPolls = emptyList()
         groupReadReceipts = emptyList()
         scope.launch {
+            val cachedPack = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val cached = ZagerApp.localDb.loadGroupChat(uid, group.id)
+                val pending = ZagerApp.localDb.loadOutbox(uid).filter { it.scope == "group" && it.targetId == group.id }
+                cached to pending
+            }
+            val pendingMsgs = cachedPack.second.map { item ->
+                GroupChatMessage(
+                    id = item.id,
+                    groupId = group.id,
+                    fromUserId = uid,
+                    senderName = currentUser?.displayName ?: "Tôi",
+                    type = runCatching { MessageType.valueOf(item.msgType) }.getOrDefault(MessageType.TEXT),
+                    content = item.body,
+                    fileName = item.fileName,
+                    fileSizeBytes = item.sizeBytes,
+                    mimeType = item.mimeType,
+                    timestamp = item.createdAt,
+                    replyToMessageId = item.replyToId,
+                    status = if (item.status == "FAILED") "FAILED" else "QUEUED"
+                )
+            }
+            if (cachedPack.first.isNotEmpty() || pendingMsgs.isNotEmpty()) {
+                val seen = cachedPack.first.map { it.id }.toSet()
+                groupMessages = cachedPack.first + pendingMsgs.filterNot { it.id in seen }
+            }
             api.getGroupMessages(ZagerPreferences.DEFAULT_SERVER_URL, tok, group.id).onSuccess { loaded ->
                 val names = group.members.associate { it.id to it.displayName }
-                groupMessages = loaded.map { m ->
+                val normalized = loaded.map { m ->
                     if (m.senderName.isNotBlank()) m else m.copy(senderName = names[m.fromUserId] ?: "Thành viên")
+                }
+                val stillPending = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    ZagerApp.localDb.loadOutbox(uid).filter { it.scope == "group" && it.targetId == group.id }
+                }.map { item ->
+                    GroupChatMessage(
+                        id = item.id,
+                        groupId = group.id,
+                        fromUserId = uid,
+                        senderName = currentUser?.displayName ?: "Tôi",
+                        type = runCatching { MessageType.valueOf(item.msgType) }.getOrDefault(MessageType.TEXT),
+                        content = item.body,
+                        fileName = item.fileName,
+                        fileSizeBytes = item.sizeBytes,
+                        mimeType = item.mimeType,
+                        timestamp = item.createdAt,
+                        replyToMessageId = item.replyToId,
+                        status = if (item.status == "FAILED") "FAILED" else "QUEUED"
+                    )
+                }
+                val loadedIds = normalized.map { it.id }.toSet()
+                val merged = normalized + stillPending.filterNot { it.id in loadedIds }
+                if ((route as? ZagerRoute.GroupChat)?.groupId == group.id) {
+                    groupMessages = merged
+                }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    ZagerApp.localDb.saveGroupChat(uid, group.id, merged)
                 }
             }
             api.getGroupPolls(ZagerPreferences.DEFAULT_SERVER_URL, tok, group.id).onSuccess { groupPolls = it }
@@ -766,7 +831,25 @@ private fun ZagerOnlineApp(
             if (!samePeer) {
                 val cached = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     val sqlCached = ZagerApp.localDb.loadChat(userId, friendId)
-                    if (sqlCached.isNotEmpty()) sqlCached else prefs.loadCachedMessages(userId, friendId)
+                    val base = if (sqlCached.isNotEmpty()) sqlCached else prefs.loadCachedMessages(userId, friendId)
+                    val pending = ZagerApp.localDb.loadOutbox(userId).filter { it.scope == "dm" && it.targetId == friendId }
+                    val pendingMsgs = pending.map { item ->
+                        ChatMessage(
+                            id = item.id,
+                            fromUserId = userId,
+                            toUserId = friendId,
+                            type = runCatching { MessageType.valueOf(item.msgType) }.getOrDefault(MessageType.TEXT),
+                            content = item.body,
+                            fileName = item.fileName,
+                            fileSizeBytes = item.sizeBytes,
+                            mimeType = item.mimeType,
+                            timestamp = item.createdAt,
+                            status = if (item.status == "FAILED") "FAILED" else "QUEUED",
+                            replyToMessageId = item.replyToId
+                        )
+                    }
+                    val baseIds = base.map { it.id }.toSet()
+                    base + pendingMsgs.filterNot { it.id in baseIds }
                 }
                 if (cached.isNotEmpty() && chatMessages.isEmpty()) {
                     chatMessages = cached
@@ -781,7 +864,26 @@ private fun ZagerOnlineApp(
             api.getMessages(ZagerPreferences.DEFAULT_SERVER_URL, tok, friendId).onSuccess { messages ->
                 val incoming = messages.filter { it.toUserId == userId && it.status != "READ" }
                 incoming.forEach { api.mutateMessage(ZagerPreferences.DEFAULT_SERVER_URL, tok, it.id, "read") }
-                chatMessages = messages.map { if (it.toUserId == userId) it.copy(status = "READ") else it }
+                val normalized = messages.map { if (it.toUserId == userId) it.copy(status = "READ") else it }
+                val stillPending = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    ZagerApp.localDb.loadOutbox(userId).filter { it.scope == "dm" && it.targetId == friendId }
+                }.map { item ->
+                    ChatMessage(
+                        id = item.id,
+                        fromUserId = userId,
+                        toUserId = friendId,
+                        type = runCatching { MessageType.valueOf(item.msgType) }.getOrDefault(MessageType.TEXT),
+                        content = item.body,
+                        fileName = item.fileName,
+                        fileSizeBytes = item.sizeBytes,
+                        mimeType = item.mimeType,
+                        timestamp = item.createdAt,
+                        status = if (item.status == "FAILED") "FAILED" else "QUEUED",
+                        replyToMessageId = item.replyToId
+                    )
+                }
+                val loadedIds = normalized.map { it.id }.toSet()
+                chatMessages = normalized + stillPending.filterNot { it.id in loadedIds }
                 prefs.saveCachedMessages(userId, friendId, chatMessages)
                 friends = friends.map { if (it.id == friendId) it.copy(unreadCount = 0) else it }
                 refreshFriendsList()
@@ -789,16 +891,60 @@ private fun ZagerOnlineApp(
         }
     }
 
-    fun enqueueOfflineMedia(peerId: String, type: MessageType, uri: Uri) {
+    fun enqueueOfflineMedia(peerId: String, type: MessageType, uri: Uri, isGroup: Boolean = false) {
         val user = currentUser ?: return
         val meta = runCatching { FileUtils.inspectUri(context, uri) }.getOrNull() ?: return
         val localId = "queued-${UUID.randomUUID()}"
         runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-        prefs.queueMediaMessage(user.id, localId, peerId, type, uri.toString(), meta.displayName, meta.sizeBytes)
-        val queued = ChatMessage(localId, user.id, peerId, type, meta.displayName, fileName = meta.displayName, fileSizeBytes = meta.sizeBytes, mimeType = meta.mimeType, timestamp = System.currentTimeMillis(), status = "QUEUED")
-        if ((route as? ZagerRoute.Chat)?.friendId == peerId) chatMessages = chatMessages + queued
-        prefs.saveCachedMessages(user.id, peerId, chatMessages)
+        val item = OutboxItem(
+            id = localId,
+            ownerId = user.id,
+            scope = if (isGroup) "group" else "dm",
+            targetId = peerId,
+            kind = "MEDIA",
+            msgType = type.name,
+            body = meta.displayName,
+            uri = uri.toString(),
+            fileName = meta.displayName,
+            mimeType = meta.mimeType,
+            sizeBytes = meta.sizeBytes,
+            createdAt = System.currentTimeMillis()
+        )
+        scope.launch {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                ZagerApp.localDb.enqueueOutbox(item)
+            }
+            outboxWakeFlow.tryEmit(Unit)
+        }
+        if (isGroup) {
+            val queued = GroupChatMessage(
+                id = localId, groupId = peerId, fromUserId = user.id,
+                senderName = user.displayName, type = type, content = meta.displayName,
+                fileName = meta.displayName, fileSizeBytes = meta.sizeBytes, mimeType = meta.mimeType,
+                timestamp = item.createdAt, status = "QUEUED"
+            )
+            if ((route as? ZagerRoute.GroupChat)?.groupId == peerId) {
+                groupMessages = groupMessages + queued
+            }
+        } else {
+            val queued = ChatMessage(localId, user.id, peerId, type, meta.displayName, fileName = meta.displayName, fileSizeBytes = meta.sizeBytes, mimeType = meta.mimeType, timestamp = item.createdAt, status = "QUEUED")
+            if ((route as? ZagerRoute.Chat)?.friendId == peerId) {
+                chatMessages = chatMessages + queued
+                prefs.saveCachedMessages(user.id, peerId, chatMessages)
+            }
+        }
         Toast.makeText(context, "Đã xếp tệp vào hàng đợi; sẽ tự gửi khi có mạng", Toast.LENGTH_SHORT).show()
+    }
+
+    fun retryOutboxMessage(localId: String) {
+        scope.launch {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                ZagerApp.localDb.resetOutboxForRetry(localId)
+            }
+            chatMessages = chatMessages.map { if (it.id == localId) it.copy(status = "QUEUED") else it }
+            groupMessages = groupMessages.map { if (it.id == localId) it.copy(status = "QUEUED") else it }
+            outboxWakeFlow.tryEmit(Unit)
+        }
     }
 
     fun onAuthenticated(tok: String, acc: UserAccount) {
@@ -839,7 +985,10 @@ private fun ZagerOnlineApp(
                 .onSuccess { user ->
                     onAuthenticated(savedToken, user)
                     api.getFriends(ZagerPreferences.DEFAULT_SERVER_URL, savedToken).onSuccess { friends = it }
-                    api.getGroups(ZagerPreferences.DEFAULT_SERVER_URL, savedToken).onSuccess { groups = it }
+                    api.getGroups(ZagerPreferences.DEFAULT_SERVER_URL, savedToken).onSuccess { loadedGroups ->
+                        groups = loadedGroups
+                        ZagerApp.localDb.saveGroups(user.id, loadedGroups)
+                    }
                 }
                 .onFailure { prefs.clearAuthToken() }
         }
@@ -849,9 +998,10 @@ private fun ZagerOnlineApp(
     // Open friend chat when tapped from a Notification or Android Chat Bubble
     LaunchedEffect(pendingOpenFriend, friends, authToken) {
         val targetId = pendingOpenFriend
-        if (!targetId.isNullOrBlank() && authToken != null && friends.any { it.id == targetId }) {
+        val targetFriend = if (!targetId.isNullOrBlank()) friends.firstOrNull { it.id == targetId } else null
+        if (targetFriend != null && authToken != null) {
             ZagerApp.pendingOpenFriendId.value = null
-            openChat(targetId)
+            openWithLockCheck("dm:${targetFriend.id}", targetFriend.displayName) { openChat(targetFriend.id) }
         }
     }
 
@@ -861,7 +1011,7 @@ private fun ZagerOnlineApp(
         val target = if (!gid.isNullOrBlank()) groups.firstOrNull { it.id == gid } else null
         if (target != null && authToken != null) {
             ZagerApp.pendingOpenGroupId.value = null
-            openGroupChat(target, ZagerRoute.Friends)
+            openWithLockCheck("group:${target.id}", target.name) { openGroupChat(target, ZagerRoute.Friends) }
         }
     }
 
@@ -1215,43 +1365,197 @@ private fun ZagerOnlineApp(
         }
     }
 
+    DisposableEffect(authToken, currentUser?.id) {
+        val uid = currentUser?.id
+        val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                if (uid != null) {
+                    ZagerApp.localDb.resetAllPendingBackoff(uid)
+                    outboxWakeFlow.tryEmit(Unit)
+                }
+            }
+        }
+        val registered = if (uid != null && cm != null) {
+            runCatching {
+                val req = android.net.NetworkRequest.Builder().build()
+                cm.registerNetworkCallback(req, callback)
+                true
+            }.getOrDefault(false)
+        } else false
+        onDispose {
+            if (registered && cm != null) {
+                runCatching { cm.unregisterNetworkCallback(callback) }
+            }
+        }
+    }
+
     LaunchedEffect(authToken, currentUser?.id) {
         val tokenNow = authToken ?: return@LaunchedEffect
         val userIdNow = currentUser?.id ?: return@LaunchedEffect
+        // One-time migration from legacy SharedPreferences offline queue to SQLite outbox
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val legacyQueue = prefs.queuedMessages(userIdNow)
+            for (legacy in legacyQueue) {
+                val localId = legacy.optString("localId")
+                val peer = legacy.optString("friendId")
+                if (localId.isBlank() || peer.isBlank()) {
+                    if (localId.isNotBlank()) prefs.removeQueuedTextMessage(userIdNow, localId)
+                    continue
+                }
+                val isMedia = legacy.optString("kind") == "MEDIA"
+                ZagerApp.localDb.enqueueOutbox(
+                    OutboxItem(
+                        id = localId,
+                        ownerId = userIdNow,
+                        scope = "dm",
+                        targetId = peer,
+                        kind = if (isMedia) "MEDIA" else "TEXT",
+                        msgType = if (isMedia) legacy.optString("type", MessageType.FILE.name) else MessageType.TEXT.name,
+                        body = if (isMedia) legacy.optString("fileName") else legacy.optString("text"),
+                        replyToId = legacy.optString("replyToId").takeIf { it.isNotBlank() },
+                        uri = if (isMedia) legacy.optString("uri").takeIf { it.isNotBlank() } else null,
+                        fileName = if (isMedia) legacy.optString("fileName").takeIf { it.isNotBlank() } else null,
+                        sizeBytes = if (isMedia) legacy.optLong("sizeBytes", 0L) else 0L,
+                        createdAt = System.currentTimeMillis()
+                    )
+                )
+                prefs.removeQueuedTextMessage(userIdNow, localId)
+            }
+        }
         while (true) {
             api.ensureWebSocketConnected(ZagerPreferences.DEFAULT_SERVER_URL, tokenNow)
-            val queue = prefs.queuedMessages(userIdNow)
-            for (queued in queue) {
-                val localId = queued.optString("localId")
-                val peer = queued.optString("friendId")
-                val body = queued.optString("text")
-                val replyId = queued.optString("replyToId").takeIf { it.isNotBlank() }
-                val sendResult: Result<ChatMessage>
-                if (queued.optString("kind") == "MEDIA") {
-                    val type = runCatching { MessageType.valueOf(queued.optString("type")) }.getOrDefault(MessageType.FILE)
-                    val uri = runCatching { Uri.parse(queued.getString("uri")) }.getOrNull()
-                    if (uri == null) {
-                        prefs.removeQueuedTextMessage(userIdNow, localId)
-                        continue
-                    }
-                    val uploaded = api.uploadFileChunked(context, ZagerPreferences.DEFAULT_SERVER_URL, tokenNow, uri) { }
-                    if (uploaded.isFailure) break
-                    val file = uploaded.getOrThrow()
-                    sendResult = api.sendMessage(ZagerPreferences.DEFAULT_SERVER_URL, tokenNow, peer, type, file.fileName, file.fileId, file.fileName, file.sizeBytes, file.mimeType)
-                } else {
-                    sendResult = api.sendMessage(ZagerPreferences.DEFAULT_SERVER_URL, tokenNow, peer, MessageType.TEXT, body, replyToMessageId = replyId)
+            val now = System.currentTimeMillis()
+            val pendingItems = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                ZagerApp.localDb.loadOutbox(userIdNow).filter { it.status == "PENDING" }
+            }
+            var earliestNextTry = now + 8_000L
+            for (item in pendingItems) {
+                if (item.nextTryAt > now) {
+                    if (item.nextTryAt < earliestNextTry) earliestNextTry = item.nextTryAt
+                    continue
                 }
-                sendResult.onSuccess { sent ->
-                        prefs.removeQueuedTextMessage(userIdNow, localId)
-                        if ((route as? ZagerRoute.Chat)?.friendId == peer) {
-                            chatMessages = chatMessages.map { if (it.id == localId) sent else it }
-                            prefs.saveCachedMessages(userIdNow, peer, chatMessages)
+                val msgType = runCatching { MessageType.valueOf(item.msgType) }.getOrDefault(MessageType.TEXT)
+                if (item.scope == "group") {
+                    val res: Result<GroupChatMessage> = if (item.kind == "MEDIA") {
+                        val uri = item.uri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                        if (uri == null) {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ZagerApp.localDb.deleteOutboxItem(item.id) }
+                            continue
+                        }
+                        val uploaded = api.uploadFileChunked(context, ZagerPreferences.DEFAULT_SERVER_URL, tokenNow, uri) { }
+                        if (uploaded.isFailure) Result.failure(uploaded.exceptionOrNull() ?: Exception("Upload failed"))
+                        else {
+                            val f = uploaded.getOrThrow()
+                            api.sendGroupMessage(
+                                baseUrl = ZagerPreferences.DEFAULT_SERVER_URL,
+                                token = tokenNow,
+                                groupId = item.targetId,
+                                content = f.fileName,
+                                type = msgType,
+                                fileId = f.fileId,
+                                fileName = f.fileName,
+                                fileSizeBytes = f.sizeBytes,
+                                mimeType = f.mimeType
+                            )
+                        }
+                    } else {
+                        api.sendGroupMessage(
+                            baseUrl = ZagerPreferences.DEFAULT_SERVER_URL,
+                            token = tokenNow,
+                            groupId = item.targetId,
+                            content = item.body,
+                            type = MessageType.TEXT,
+                            replyToId = item.replyToId
+                        )
+                    }
+                    res.onSuccess { sent ->
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            ZagerApp.localDb.deleteOutboxItem(item.id)
+                        }
+                        if ((route as? ZagerRoute.GroupChat)?.groupId == item.targetId) {
+                            val nextList = groupMessages.map { if (it.id == item.id) sent else it }
+                                .let { list -> if (list.any { it.id == sent.id }) list else list + sent }
+                            groupMessages = nextList
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                ZagerApp.localDb.saveGroupChat(userIdNow, item.targetId, nextList)
+                            }
+                        }
+                        refreshGroupsList()
+                    }.onFailure { err ->
+                        val nextAttempts = item.attempts + 1
+                        val failedHard = nextAttempts >= 6
+                        val backoffMs = minOf(60_000L, 1_000L shl minOf(nextAttempts, 6))
+                        val nextAt = System.currentTimeMillis() + backoffMs
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            ZagerApp.localDb.markOutboxAttemptFailed(
+                                item.id, nextAttempts, nextAt,
+                                if (failedHard) "FAILED" else "PENDING",
+                                err.message
+                            )
+                        }
+                        if (failedHard && (route as? ZagerRoute.GroupChat)?.groupId == item.targetId) {
+                            groupMessages = groupMessages.map { if (it.id == item.id) it.copy(status = "FAILED") else it }
+                        } else if (!failedHard && nextAt < earliestNextTry) {
+                            earliestNextTry = nextAt
+                        }
+                    }
+                } else {
+                    val res: Result<ChatMessage> = if (item.kind == "MEDIA") {
+                        val uri = item.uri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                        if (uri == null) {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ZagerApp.localDb.deleteOutboxItem(item.id) }
+                            continue
+                        }
+                        val uploaded = api.uploadFileChunked(context, ZagerPreferences.DEFAULT_SERVER_URL, tokenNow, uri) { }
+                        if (uploaded.isFailure) Result.failure(uploaded.exceptionOrNull() ?: Exception("Upload failed"))
+                        else {
+                            val f = uploaded.getOrThrow()
+                            api.sendMessage(
+                                ZagerPreferences.DEFAULT_SERVER_URL, tokenNow, item.targetId,
+                                msgType, f.fileName, f.fileId, f.fileName, f.sizeBytes, f.mimeType
+                            )
+                        }
+                    } else {
+                        api.sendMessage(
+                            ZagerPreferences.DEFAULT_SERVER_URL, tokenNow, item.targetId,
+                            MessageType.TEXT, item.body, replyToMessageId = item.replyToId
+                        )
+                    }
+                    res.onSuccess { sent ->
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            ZagerApp.localDb.deleteOutboxItem(item.id)
+                        }
+                        if ((route as? ZagerRoute.Chat)?.friendId == item.targetId) {
+                            val nextList = chatMessages.map { if (it.id == item.id) sent else it }
+                                .let { list -> if (list.any { it.id == sent.id }) list else list + sent }
+                            chatMessages = nextList
+                            prefs.saveCachedMessages(userIdNow, item.targetId, nextList)
                         }
                         refreshFriendsList()
+                    }.onFailure { err ->
+                        val nextAttempts = item.attempts + 1
+                        val failedHard = nextAttempts >= 6
+                        val backoffMs = minOf(60_000L, 1_000L shl minOf(nextAttempts, 6))
+                        val nextAt = System.currentTimeMillis() + backoffMs
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            ZagerApp.localDb.markOutboxAttemptFailed(
+                                item.id, nextAttempts, nextAt,
+                                if (failedHard) "FAILED" else "PENDING",
+                                err.message
+                            )
+                        }
+                        if (failedHard && (route as? ZagerRoute.Chat)?.friendId == item.targetId) {
+                            chatMessages = chatMessages.map { if (it.id == item.id) it.copy(status = "FAILED") else it }
+                            prefs.saveCachedMessages(userIdNow, item.targetId, chatMessages)
+                        } else if (!failedHard && nextAt < earliestNextTry) {
+                            earliestNextTry = nextAt
+                        }
                     }
-                if (sendResult.isFailure) break
+                }
             }
-            delay(5_000)
+            val sleepMs = (earliestNextTry - System.currentTimeMillis()).coerceIn(1_000L, 8_000L)
+            kotlinx.coroutines.withTimeoutOrNull(sleepMs) { outboxWakeFlow.first() }
         }
     }
 
@@ -1291,6 +1595,14 @@ private fun ZagerOnlineApp(
                     friends = cachedFriends
                 }
             }
+            if (groups.isEmpty()) {
+                val cachedGroups = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    ZagerApp.localDb.loadGroups(uid)
+                }
+                if (cachedGroups.isNotEmpty() && groups.isEmpty()) {
+                    groups = cachedGroups
+                }
+            }
         }
         LaunchedEffect(chatMessages, route) {
             val uid = user?.id ?: return@LaunchedEffect
@@ -1299,6 +1611,16 @@ private fun ZagerOnlineApp(
                 val snapshot = chatMessages
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     ZagerApp.localDb.saveChat(uid, peerId, snapshot)
+                }
+            }
+        }
+        LaunchedEffect(groupMessages, route) {
+            val uid = user?.id ?: return@LaunchedEffect
+            val gid = (route as? ZagerRoute.GroupChat)?.groupId ?: return@LaunchedEffect
+            if (groupMessages.isNotEmpty()) {
+                val snapshot = groupMessages
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    ZagerApp.localDb.saveGroupChat(uid, gid, snapshot)
                 }
             }
         }
@@ -1659,12 +1981,14 @@ private fun ZagerOnlineApp(
                                 .onFailure { Toast.makeText(context, it.message ?: "Không thể tạo nhóm", Toast.LENGTH_SHORT).show() }
                         }
                     },
-                    onSelectGroup = { group -> openGroupChat(group, ZagerRoute.Groups) },
+                    onSelectGroup = { group -> openWithLockCheck("group:${group.id}", group.name) { openGroupChat(group, ZagerRoute.Groups) } },
                     onClearGroupMessages = { group -> clearGroupMessages(group) },
                     onLeaveGroup = { group -> leaveGroupNow(group) },
                     onRenameGroup = { group, newName -> renameGroupNow(group, newName) },
                     onTogglePinGroup = { group -> updateGroupPrefs(group.id, null, !group.pinned, null, null, false) },
-                    onToggleMuteGroup = { group -> updateGroupPrefs(group.id, !group.muted, null, null, null, false) }
+                    onToggleMuteGroup = { group -> updateGroupPrefs(group.id, !group.muted, null, null, null, false) },
+                    lockedChatKeys = lockedChatKeys,
+                    onToggleLockGroup = { chatKey -> toggleChatLock(chatKey) }
                 )
             }
 
@@ -1697,7 +2021,37 @@ private fun ZagerOnlineApp(
                                         groupMessages = groupMessages + sent
                                     }
                                     refreshGroupsList()
-                                }.onFailure { Toast.makeText(context, it.message ?: "Không thể gửi tin nhóm", Toast.LENGTH_SHORT).show() }
+                                }.onFailure {
+                                    val localId = "queued-${UUID.randomUUID()}"
+                                    val item = OutboxItem(
+                                        id = localId,
+                                        ownerId = user.id,
+                                        scope = "group",
+                                        targetId = group.id,
+                                        kind = "TEXT",
+                                        msgType = MessageType.TEXT.name,
+                                        body = text,
+                                        replyToId = replyToId,
+                                        createdAt = System.currentTimeMillis()
+                                    )
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        ZagerApp.localDb.enqueueOutbox(item)
+                                    }
+                                    val queued = GroupChatMessage(
+                                        id = localId,
+                                        groupId = group.id,
+                                        fromUserId = user.id,
+                                        senderName = user.displayName,
+                                        type = MessageType.TEXT,
+                                        content = text,
+                                        timestamp = item.createdAt,
+                                        replyToMessageId = replyToId,
+                                        status = "QUEUED"
+                                    )
+                                    groupMessages = groupMessages + queued
+                                    outboxWakeFlow.tryEmit(Unit)
+                                    Toast.makeText(context, "Đã xếp tin nhóm vào hàng đợi; sẽ tự gửi khi có mạng", Toast.LENGTH_SHORT).show()
+                                }
                             }
                         },
                         onSendMedia = { type, uri ->
@@ -1733,8 +2087,8 @@ private fun ZagerOnlineApp(
                                                 groupMessages = groupMessages + sent
                                             }
                                             refreshGroupsList()
-                                        }.onFailure { Toast.makeText(context, it.message ?: "Không thể gửi tệp nhóm", Toast.LENGTH_SHORT).show() }
-                                    }.onFailure { Toast.makeText(context, it.message ?: "Không thể tải tệp lên", Toast.LENGTH_SHORT).show() }
+                                        }.onFailure { enqueueOfflineMedia(group.id, type, finalUri, isGroup = true) }
+                                    }.onFailure { enqueueOfflineMedia(group.id, type, finalUri, isGroup = true) }
                                 }
                             }
                             when (type) {
@@ -1975,7 +2329,8 @@ private fun ZagerOnlineApp(
                                     }
                                 }.onFailure { Toast.makeText(context, "Không gửi được tranh vẽ", Toast.LENGTH_SHORT).show() }
                             }
-                        }
+                        },
+                        onRetryMessage = { localId -> retryOutboxMessage(localId) }
                     )
                 }
             }
@@ -2099,14 +2454,28 @@ private fun ZagerOnlineApp(
                                     refreshFriendsList()
                                 }.onFailure {
                                     val localId = "queued-${UUID.randomUUID()}"
-                                    prefs.queueTextMessage(user.id, localId, friend.id, text, replyToMessageId)
+                                    val item = OutboxItem(
+                                        id = localId,
+                                        ownerId = user.id,
+                                        scope = "dm",
+                                        targetId = friend.id,
+                                        kind = "TEXT",
+                                        msgType = MessageType.TEXT.name,
+                                        body = text,
+                                        replyToId = replyToMessageId,
+                                        createdAt = System.currentTimeMillis()
+                                    )
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        ZagerApp.localDb.enqueueOutbox(item)
+                                    }
                                     val queued = ChatMessage(
                                         id = localId, fromUserId = user.id, toUserId = friend.id,
-                                        type = MessageType.TEXT, content = text, timestamp = System.currentTimeMillis(), status = "QUEUED",
+                                        type = MessageType.TEXT, content = text, timestamp = item.createdAt, status = "QUEUED",
                                         replyToMessageId = replyToMessageId
                                     )
                                     chatMessages = chatMessages + queued
                                     prefs.saveCachedMessages(user.id, friend.id, chatMessages)
+                                    outboxWakeFlow.tryEmit(Unit)
                                     Toast.makeText(context, "Đã xếp tin vào hàng đợi; sẽ tự gửi khi có mạng", Toast.LENGTH_SHORT).show()
                                 }
                             }
@@ -2357,7 +2726,8 @@ private fun ZagerOnlineApp(
                                     }
                                 }.onFailure { Toast.makeText(context, "Không gửi được tranh vẽ", Toast.LENGTH_SHORT).show() }
                             }
-                        }
+                        },
+                        onRetryMessage = { localId -> retryOutboxMessage(localId) }
                     )
                 }
             }
@@ -2539,8 +2909,8 @@ private fun ZagerOnlineApp(
                         Toast.makeText(context, if (newPin.isBlank()) "Đã tắt khóa PIN" else "Đã bật khóa PIN", Toast.LENGTH_SHORT).show()
                     },
                     onVerifyAppPin = { candidate -> prefs.verifyAppPin(candidate) },
-                    hasChatLockPin = prefs.getChatLockPin().isNotBlank(),
-                    onVerifyChatLockPin = { candidate -> candidate == prefs.getChatLockPin() },
+                    hasChatLockPin = prefs.hasChatLockPin(),
+                    onVerifyChatLockPin = { candidate -> prefs.verifyChatLockPin(candidate) },
                     onChangeChatLockPin = { newPin ->
                         prefs.setChatLockPin(newPin)
                         Toast.makeText(context, "Đã đổi mã PIN khóa đoạn chat", Toast.LENGTH_SHORT).show()
@@ -2978,8 +3348,9 @@ private fun ZagerOnlineApp(
         pendingUnlockTarget?.let { (label, onUnlocked) ->
             ChatLockPinDialog(
                 title = "🔒 Mở khóa $label",
-                expectedPin = prefs.getChatLockPin(),
                 isSettingNew = false,
+                verifyPin = { candidate -> prefs.verifyChatLockPin(candidate) },
+                allowBiometric = true,
                 onSuccess = {
                     pendingUnlockTarget = null
                     onUnlocked()

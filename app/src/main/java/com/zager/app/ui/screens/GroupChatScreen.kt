@@ -146,7 +146,8 @@ fun GroupChatScreen(
     onActivityAction: (activity: String, action: String, extras: org.json.JSONObject) -> Unit = { _, _, _ -> },
     onLoadActivityState: suspend () -> Unit = {},
     onLoadActivityLeaderboard: suspend () -> Result<com.zager.app.data.ActivityLeaderboardResult> = { Result.failure(Exception("Chưa hỗ trợ")) },
-    onExportWhiteboardUri: (Uri) -> Unit = {}
+    onExportWhiteboardUri: (Uri) -> Unit = {},
+    onRetryMessage: (String) -> Unit = {}
 ) {
     val actRoomKey = remember(group.id) { com.zager.app.util.ActivitySessionStore.groupRoomKey(group.id) }
     val allActRooms by com.zager.app.util.ActivitySessionStore.roomsByKey.collectAsState()
@@ -1172,6 +1173,15 @@ fun GroupChatScreen(
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = textColor.copy(alpha = 0.8f)
                                                 )
+                                                if (mine && (message.status == "QUEUED" || message.status == "FAILED")) {
+                                                    val isFailed = message.status == "FAILED"
+                                                    Text(
+                                                        text = if (isFailed) "• gửi lỗi, thử lại" else "• chờ mạng",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (isFailed) MaterialTheme.colorScheme.error else textColor.copy(alpha = 0.75f),
+                                                        modifier = if (isFailed) Modifier.clickable { onRetryMessage(message.id) } else Modifier
+                                                    )
+                                                }
                                             }
                                         }
                                     }

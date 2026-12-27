@@ -38,7 +38,9 @@ fun GroupsScreen(
     onLeaveGroup: (GroupInfo) -> Unit,
     onRenameGroup: (GroupInfo, String) -> Unit,
     onTogglePinGroup: (GroupInfo) -> Unit,
-    onToggleMuteGroup: (GroupInfo) -> Unit
+    onToggleMuteGroup: (GroupInfo) -> Unit,
+    lockedChatKeys: Set<String> = emptySet(),
+    onToggleLockGroup: (String) -> Unit = {}
 ) {
     var creating by remember { mutableStateOf(false) }
     var actionGroup by remember { mutableStateOf<GroupInfo?>(null) }
@@ -91,6 +93,7 @@ fun GroupsScreen(
             LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(12.dp)) {
                 items(groups, key = { it.id }) { group ->
                     val zc = com.zager.app.ui.theme.LocalZagerColors.current
+                    val isLocked = "group:${group.id}" in lockedChatKeys
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -114,7 +117,7 @@ fun GroupsScreen(
                             Column(Modifier.weight(1f)) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Text(
-                                        text = (if (group.pinned) "📌 " else "") + group.name + (if (group.muted) " 🔕" else ""),
+                                        text = (if (group.pinned) "📌 " else "") + (if (isLocked) "🔒 " else "") + group.name + (if (group.muted) " 🔕" else ""),
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
@@ -129,7 +132,7 @@ fun GroupsScreen(
                                     )
                                 }
                                 Text(
-                                    text = group.lastMessage.ifBlank { "${group.members.size} thành viên" },
+                                    text = if (isLocked) "Tin nhắn nhóm đã khóa" else group.lastMessage.ifBlank { "${group.members.size} thành viên" },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -160,6 +163,10 @@ fun GroupsScreen(
                     }
                     TextButton(onClick = { onToggleMuteGroup(group); actionGroup = null }, modifier = Modifier.fillMaxWidth()) {
                         Text(if (group.muted) "Bật thông báo nhóm" else "Tắt thông báo nhóm", modifier = Modifier.fillMaxWidth())
+                    }
+                    val gLocked = "group:${group.id}" in lockedChatKeys
+                    TextButton(onClick = { onToggleLockGroup("group:${group.id}"); actionGroup = null }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (gLocked) "🔓 Mở khóa nhóm" else "🔒 Khóa nhóm bằng mã PIN", modifier = Modifier.fillMaxWidth())
                     }
                     TextButton(onClick = { confirmClear = group; actionGroup = null }, modifier = Modifier.fillMaxWidth()) {
                         Text("Xóa tin nhắn (chỉ phía bạn)", color = MaterialTheme.colorScheme.error, modifier = Modifier.fillMaxWidth())

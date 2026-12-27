@@ -188,7 +188,8 @@ data class GroupChatMessage(
     val isDeleted: Boolean = false,
     val reactions: List<MessageReaction> = emptyList(),
     val isPinned: Boolean = false,
-    val senderAvatarFileId: String? = null
+    val senderAvatarFileId: String? = null,
+    val status: String = "SENT"
 )
 
 data class IncomingCallOffer(

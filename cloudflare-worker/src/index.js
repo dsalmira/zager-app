@@ -1,7 +1,92 @@
 import { DurableObject } from "cloudflare:workers";
 import { WEB_HTML } from "./web_html.js";
+import { WEB_CSS } from "./web_styles.js";
+import { WEB_APP_JS } from "./web_app_js.js";
 import { ADMIN_HTML } from "./admin_html.js";
 import { ACTIVITY_WEB_JS } from "./activity_web.js";
+import {
+  generateVapidKeyPair,
+  isValidPushEndpoint,
+  isValidSubscriptionKeys,
+  sendWebPushMessage
+} from "./web_push.js";
+
+function assetHashHex(str) {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193 ^ str.length;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + ((i & 255) << 1);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return ((h1 >>> 0).toString(16).padStart(8, "0") + (h2 >>> 0).toString(16).padStart(8, "0")).slice(0, 12);
+}
+
+const WEB_CSS_HASH = assetHashHex(WEB_CSS);
+const WEB_APP_HASH = assetHashHex(WEB_APP_JS);
+const WEB_ACT_HASH = assetHashHex(ACTIVITY_WEB_JS);
+const WEB_CSS_URL = `/assets/app.${WEB_CSS_HASH}.css`;
+const WEB_APP_URL = `/assets/app.${WEB_APP_HASH}.js`;
+const WEB_ACT_URL = `/assets/activity.${WEB_ACT_HASH}.js`;
+const WEB_HTML_RENDERED = WEB_HTML
+  .replace("__ZAGER_CSS_URL__", WEB_CSS_URL)
+  .replace("__ZAGER_APP_URL__", WEB_APP_URL)
+  .replace("__ZAGER_ACTIVITY_URL__", WEB_ACT_URL);
+
+const IMMUTABLE_ASSETS = new Map([
+  [WEB_CSS_URL, { body: WEB_CSS, contentType: "text/css; charset=utf-8", etag: `"${WEB_CSS_HASH}"` }],
+  [WEB_APP_URL, { body: WEB_APP_JS, contentType: "application/javascript; charset=utf-8", etag: `"${WEB_APP_HASH}"` }],
+  [WEB_ACT_URL, { body: ACTIVITY_WEB_JS, contentType: "application/javascript; charset=utf-8", etag: `"${WEB_ACT_HASH}"` }]
+]);
+
+const SW_JS = `
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', () => {});
+self.addEventListener('push', (event) => {
+  let payload = {};
+  try { payload = event.data ? event.data.json() : {}; } catch {
+    payload = { title: 'Zager', body: event.data ? event.data.text() : 'Bạn có tin nhắn mới' };
+  }
+  const title = String(payload.title || 'Zager');
+  const options = {
+    body: String(payload.body || 'Bạn có thông báo mới'),
+    icon: '/icon.svg',
+    badge: '/icon.svg',
+    tag: String(payload.tag || (payload.groupId ? 'zager_g_' + payload.groupId : (payload.friendId ? 'zager_d_' + payload.friendId : 'zager_msg'))),
+    renotify: true,
+    data: {
+      friendId: payload.friendId || null,
+      groupId: payload.groupId || null,
+      url: payload.url || '/',
+      kind: payload.kind || 'message'
+    }
+  };
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const data = event.notification.data || {};
+  const targetUrl = String(data.url || '/');
+  event.waitUntil((async () => {
+    const winClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of winClients) {
+      try {
+        if (client.url.startsWith(self.location.origin) && 'focus' in client) {
+          await client.focus();
+          client.postMessage({ type: 'OPEN_CHAT', friendId: data.friendId || null, groupId: data.groupId || null });
+          return;
+        }
+      } catch {}
+    }
+    if (self.clients.openWindow) {
+      await self.clients.openWindow(targetUrl);
+    }
+  })());
+});
+`.trim() + "\n";
 import {
   getActivityPresetsPayload,
   resolveActivityRoomAccess,
@@ -45,10 +130,10 @@ function normalizeSoundUri(raw) {
   return s.slice(0, 240);
 }
 
-function jsonResponse(data, status = 200) {
+function jsonResponse(data, status = 200, extraHeaders = null) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { "Content-Type": "application/json; charset=utf-8", ...CORS_HEADERS }
+    headers: { "Content-Type": "application/json; charset=utf-8", ...CORS_HEADERS, ...(extraHeaders || {}) }
   });
 }
 
@@ -167,12 +252,31 @@ export default {
     }
     const reqUrl = new URL(request.url);
     if (request.method === "GET" && (reqUrl.pathname === "/" || reqUrl.pathname === "/index.html")) {
-      return new Response(WEB_HTML, {
+      return new Response(WEB_HTML_RENDERED, {
         status: 200,
         headers: {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-store"
         }
+      });
+    }
+    const immutableAsset = (request.method === "GET" || request.method === "HEAD") ? IMMUTABLE_ASSETS.get(reqUrl.pathname) : null;
+    if (immutableAsset) {
+      const inm = request.headers.get("If-None-Match");
+      const assetHeaders = {
+        "Content-Type": immutableAsset.contentType,
+        "Cache-Control": "public, max-age=31536000, immutable",
+        "ETag": immutableAsset.etag,
+        "Vary": "Accept-Encoding",
+        ...CORS_HEADERS
+      };
+      const normTag = (t) => String(t || "").trim().replace(/^W\//i, "");
+      if (inm && inm.split(",").map(normTag).includes(normTag(immutableAsset.etag))) {
+        return new Response(null, { status: 304, headers: assetHeaders });
+      }
+      return new Response(request.method === "HEAD" ? null : immutableAsset.body, {
+        status: 200,
+        headers: assetHeaders
       });
     }
     if (request.method === "GET" && (reqUrl.pathname === "/admin" || reqUrl.pathname === "/admin/")) {
@@ -210,21 +314,25 @@ export default {
       });
     }
     if (request.method === "GET" && reqUrl.pathname === "/sw.js") {
-      const sw = `self.addEventListener('install', () => self.skipWaiting());\nself.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));\nself.addEventListener('fetch', () => {});\n`;
-      return new Response(sw, {
+      return new Response(SW_JS, {
         status: 200,
         headers: { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-cache" }
       });
     }
     if (request.method === "GET" && reqUrl.pathname === "/activity_v13.js") {
-      return new Response(ACTIVITY_WEB_JS, {
-        status: 200,
-        headers: {
-          "Content-Type": "application/javascript; charset=utf-8",
-          "Cache-Control": "no-store",
-          ...CORS_HEADERS
-        }
-      });
+      const inm = request.headers.get("If-None-Match");
+      const etag = `"${WEB_ACT_HASH}"`;
+      const headers = {
+        "Content-Type": "application/javascript; charset=utf-8",
+        "Cache-Control": "no-cache",
+        "ETag": etag,
+        ...CORS_HEADERS
+      };
+      const normTag = (t) => String(t || "").trim().replace(/^W\//i, "");
+      if (inm && inm.split(",").map(normTag).includes(normTag(etag))) {
+        return new Response(null, { status: 304, headers });
+      }
+      return new Response(ACTIVITY_WEB_JS, { status: 200, headers });
     }
     if (request.method === "GET" && reqUrl.pathname === "/api/activities/presets") {
       return new Response(JSON.stringify({ ok: true, ...getActivityPresetsPayload() }), {
@@ -733,7 +841,13 @@ export class ZagerHub extends DurableObject {
     this.fcmServiceAccount = env.FCM_SERVICE_ACCOUNT_JSON || null;
     this.fcmAccessToken = null;
     this.fcmAccessTokenExpiresAt = 0;
+    this.envVapid = (env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY)
+      ? { publicKey: env.VAPID_PUBLIC_KEY, privateJwk: env.VAPID_PRIVATE_KEY, subject: env.VAPID_SUBJECT || "mailto:admin@zager.app" }
+      : null;
+    this.vapidConfigCache = null;
+    this.webPushUserEmpty = new Set();
     this.loginAttempts = new Map();
+    this.rateBuckets = new Map();
     this.r2Migrating = new Set();
     this.fileAccessCache = new Map();
     this.fileMetaCache = new Map();
@@ -786,6 +900,59 @@ export class ZagerHub extends DurableObject {
 
   clearLoginFailures(key) {
     this.loginAttempts.delete(key);
+  }
+
+  checkGlobalRateLimit(key, maxRequests, windowMs = 60_000) {
+    const now = Date.now();
+    let b = this.rateBuckets.get(key);
+    if (!b || now >= b.winStart + windowMs * 2) {
+      b = { winStart: now, curr: 0, prev: 0 };
+      this.rateBuckets.set(key, b);
+    } else if (now >= b.winStart + windowMs) {
+      b.prev = b.curr;
+      b.curr = 0;
+      b.winStart = now - ((now - b.winStart) % windowMs);
+    }
+    const elapsed = Math.max(0, Math.min(windowMs, now - b.winStart));
+    const weight = 1 - elapsed / windowMs;
+    const estimate = b.curr + b.prev * weight;
+    if (estimate >= maxRequests) {
+      const retrySeconds = Math.max(1, Math.ceil((b.winStart + windowMs - now) / 1000));
+      return { allowed: false, retrySeconds };
+    }
+    b.curr += 1;
+    if (this.rateBuckets.size > 4000) {
+      const cutoff = now - windowMs * 2;
+      for (const [k, v] of this.rateBuckets) {
+        if (v.winStart < cutoff) this.rateBuckets.delete(k);
+      }
+    }
+    return { allowed: true };
+  }
+
+  resolveRateLimitRule(method, pathname) {
+    if (pathname === "/ws") return { bucket: "ws", max: 40, windowMs: 60_000 };
+    if (pathname === "/api/login" || pathname === "/api/register" || pathname === "/api/admin/login" || pathname.startsWith("/api/auth/qr/")) {
+      return { bucket: "auth", max: 25, windowMs: 60_000 };
+    }
+    if (pathname === "/api/files/chunk") return { bucket: "file_chunk", max: 180, windowMs: 60_000 };
+    if (pathname === "/api/files/init" || pathname === "/api/files/complete") return { bucket: "file_meta", max: 40, windowMs: 60_000 };
+    if (method === "POST" && (
+      pathname === "/api/messages" ||
+      /^\/api\/groups\/[^/]+\/messages$/.test(pathname) ||
+      pathname === "/api/notes" ||
+      pathname === "/api/profile/posts"
+    )) {
+      return { bucket: "write_heavy", max: 60, windowMs: 60_000 };
+    }
+    if (pathname.startsWith("/api/music/") || pathname === "/api/link-preview") {
+      return { bucket: "ext_fetch", max: 45, windowMs: 60_000 };
+    }
+    if (pathname === "/api/push/web/subscribe" || pathname === "/api/push/web/unsubscribe" || pathname === "/api/push/register") {
+      return { bucket: "push_reg", max: 30, windowMs: 60_000 };
+    }
+    if (pathname.startsWith("/api/")) return { bucket: "api_default", max: 240, windowMs: 60_000 };
+    return null;
   }
 
   invalidateBlockedCache(userId) {
@@ -1327,14 +1494,97 @@ export class ZagerHub extends DurableObject {
     return this.fcmAccessToken;
   }
 
+  async getVapidConfig() {
+    if (this.vapidConfigCache) return this.vapidConfigCache;
+    if (this.envVapid) {
+      this.vapidConfigCache = this.envVapid;
+      return this.vapidConfigCache;
+    }
+    try {
+      const existing = this.sql.exec("SELECT public_key, private_jwk, subject FROM vapid_keys WHERE id = 1").toArray()[0];
+      if (existing?.public_key && existing?.private_jwk) {
+        this.vapidConfigCache = {
+          publicKey: existing.public_key,
+          privateJwk: existing.private_jwk,
+          subject: existing.subject || "mailto:admin@zager.app"
+        };
+        return this.vapidConfigCache;
+      }
+      const pair = await generateVapidKeyPair();
+      const subject = "mailto:admin@zager.app";
+      this.sql.exec(
+        "INSERT OR REPLACE INTO vapid_keys (id, public_key, private_jwk, subject, updated_at) VALUES (1, ?, ?, ?, ?)",
+        pair.publicKey, pair.privateJwk, subject, Date.now()
+      );
+      this.vapidConfigCache = { publicKey: pair.publicKey, privateJwk: pair.privateJwk, subject };
+      return this.vapidConfigCache;
+    } catch (e) {
+      console.error("getVapidConfig failed:", e?.message || e);
+      return null;
+    }
+  }
+
+  async sendWebPushToUser(userId, payloadObj, ttlSeconds = 86400) {
+    if (!userId || this.webPushUserEmpty.has(userId)) return;
+    let subs;
+    try {
+      subs = this.sql.exec(
+        "SELECT endpoint, p256dh, auth FROM web_push_subscriptions WHERE user_id = ?",
+        userId
+      ).toArray();
+    } catch {
+      return;
+    }
+    if (!subs.length) {
+      if (this.webPushUserEmpty.size > 4000) this.webPushUserEmpty.clear();
+      this.webPushUserEmpty.add(userId);
+      return;
+    }
+    const vapid = await this.getVapidConfig();
+    if (!vapid) return;
+    for (const sub of subs) {
+      try {
+        const res = await sendWebPushMessage(sub, payloadObj, vapid, ttlSeconds);
+        if (res.gone) {
+          this.sql.exec("DELETE FROM web_push_subscriptions WHERE endpoint = ?", sub.endpoint);
+        }
+      } catch { /* ignore individual endpoint error */ }
+    }
+  }
+
   async sendPushToUser(userId, friendId, title, body, avatarFileId = null, extraData = null) {
-    if (!this.fcmServiceAccount) return;
     const isCallOrCancel = extraData?.kind === "call_invite" || extraData?.kind === "call_end";
-    if (!isCallOrCancel && friendId) {
+    const groupId = extraData?.groupId ? String(extraData.groupId) : null;
+    if (!isCallOrCancel && groupId) {
+      const gPref = this.sql.exec("SELECT muted,hide_preview FROM group_preferences WHERE user_id = ? AND group_id = ?", userId, groupId).toArray()[0];
+      if (gPref?.muted) return;
+      if (gPref?.hide_preview && (!extraData || extraData.kind === "message")) body = "Bạn có tin nhắn nhóm mới";
+    } else if (!isCallOrCancel && friendId) {
       const preferences = this.sql.exec("SELECT muted,hide_preview FROM chat_preferences WHERE user_id = ? AND friend_id = ?", userId, friendId).toArray()[0];
       if (preferences?.muted) return;
       if (preferences?.hide_preview && (!extraData || extraData.kind === "message")) body = "Bạn có tin nhắn mới";
     }
+    const ttlSeconds = isCallOrCancel ? 60 : 86400;
+
+    // 1. Web Push (VAPID) — runs even if FCM is not configured
+    if (extraData?.kind !== "call_end") {
+      const pushUrl = groupId
+        ? `/?group=${encodeURIComponent(groupId)}`
+        : (friendId ? `/?chat=${encodeURIComponent(friendId)}` : "/");
+      const webPayload = {
+        title: String(title || "Zager").slice(0, 100),
+        body: String(body || "Bạn có tin nhắn mới").slice(0, 320),
+        friendId: friendId ? String(friendId) : null,
+        groupId,
+        kind: String(extraData?.kind || "message"),
+        tag: extraData?.messageId ? `zager_${extraData.messageId}` : (groupId ? `zager_g_${groupId}` : `zager_d_${friendId || "sys"}`),
+        url: pushUrl
+      };
+      await this.sendWebPushToUser(userId, webPayload, ttlSeconds).catch(() => {});
+    }
+
+    // 2. Android FCM Push
+    if (!this.fcmServiceAccount) return;
     let resolvedAvatarId = avatarFileId || null;
     if (!resolvedAvatarId && friendId) {
       const senderRow = this.sql.exec("SELECT avatar_file_id FROM users WHERE id = ?", friendId).toArray()[0];
@@ -1357,7 +1607,7 @@ export class ZagerHub extends DurableObject {
         if (v !== undefined && v !== null && k !== "kind") dataPayload[k] = String(v);
       }
     }
-    const ttl = isCallOrCancel ? "60s" : "86400s";
+    const ttl = `${ttlSeconds}s`;
     for (const row of tokens) {
       const response = await fetch(`https://fcm.googleapis.com/v1/projects/${account.project_id}/messages:send`, {
         method: "POST",
@@ -1379,7 +1629,7 @@ export class ZagerHub extends DurableObject {
     try {
       const sv = this.sql.exec("SELECT value FROM server_config WHERE key = 'schema_version'").toArray()[0]?.value;
       ver = Number(sv || 0) || 0;
-      if (ver >= 14) {
+      if (ver >= 15) {
         this.schemaReady = true;
         return;
       }
@@ -1838,7 +2088,27 @@ export class ZagerHub extends DurableObject {
         this.cleanupOrphanFiles(oldStoryFileIds);
       }
     }
-    this.sql.exec("INSERT OR REPLACE INTO server_config (key, value, updated_at) VALUES ('schema_version', '14', ?)", Date.now());
+    if (ver < 15) {
+      this.sql.exec(`
+        CREATE TABLE IF NOT EXISTS web_push_subscriptions (
+          endpoint TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          p256dh TEXT NOT NULL,
+          auth TEXT NOT NULL,
+          user_agent TEXT,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_web_push_user ON web_push_subscriptions(user_id);
+        CREATE TABLE IF NOT EXISTS vapid_keys (
+          id INTEGER PRIMARY KEY,
+          public_key TEXT NOT NULL,
+          private_jwk TEXT NOT NULL,
+          subject TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+      `);
+    }
+    this.sql.exec("INSERT OR REPLACE INTO server_config (key, value, updated_at) VALUES ('schema_version', '15', ?)", Date.now());
     this.serverConfigCache = null;
     this.schemaReady = true;
   }
@@ -2490,6 +2760,20 @@ export class ZagerHub extends DurableObject {
     if (!this.schemaReady) this.initSchema();
     const pathname = url.pathname;
 
+    // 0. Global in-memory rate limit (0 SQLite reads)
+    const rlRule = this.resolveRateLimitRule(request.method, pathname);
+    if (rlRule) {
+      const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
+      const rl = this.checkGlobalRateLimit(`${rlRule.bucket}:${clientIp}`, rlRule.max, rlRule.windowMs);
+      if (!rl.allowed) {
+        return jsonResponse(
+          { error: `Bạn thao tác quá nhanh, vui lòng thử lại sau ${rl.retrySeconds} giây.` },
+          429,
+          { "Retry-After": String(rl.retrySeconds) }
+        );
+      }
+    }
+
     // 1. WebSocket Upgrade
     if (pathname === "/ws") {
       if (request.headers.get("Upgrade") !== "websocket") {
@@ -2541,6 +2825,12 @@ export class ZagerHub extends DurableObject {
 
     if (pathname === "/api/app-config" && request.method === "GET") {
       return jsonResponse({ ok: true, config: this.getServerConfig(), serverTime: Date.now() });
+    }
+
+    if (pathname === "/api/push/web/public-key" && request.method === "GET") {
+      const vapid = await this.getVapidConfig();
+      if (!vapid) return jsonResponse({ error: "Không tạo được khóa VAPID" }, 500);
+      return jsonResponse({ ok: true, publicKey: vapid.publicKey });
     }
 
     // 2b. Admin Login & Protected Admin Endpoints
@@ -2989,6 +3279,19 @@ export class ZagerHub extends DurableObject {
         };
         this.setServerConfigValue("latest_broadcast_json", JSON.stringify(broadcast));
         const deliveredSockets = this.broadcastToAllSockets({ event: "system_broadcast", broadcast });
+        if (body.sendPush) {
+          try {
+            const vapid = await this.getVapidConfig();
+            if (vapid) {
+              const subs = this.sql.exec("SELECT endpoint, p256dh, auth FROM web_push_subscriptions").toArray();
+              const bPayload = { title: broadcast.title, body: broadcast.message, kind: "activity", tag: `zager_bc_${broadcast.id}`, url: "/" };
+              for (const sub of subs) {
+                const res = await sendWebPushMessage(sub, bPayload, vapid, 86400).catch(() => null);
+                if (res?.gone) this.sql.exec("DELETE FROM web_push_subscriptions WHERE endpoint = ?", sub.endpoint);
+              }
+            }
+          } catch { /* ignore web push broadcast error */ }
+        }
         if (body.sendPush && this.fcmServiceAccount) {
           try {
             const accessToken = await this.getFcmAccessToken();
@@ -3414,6 +3717,35 @@ export class ZagerHub extends DurableObject {
       if (token.length < 20 || token.length > 4096) return jsonResponse({ error: "FCM token không hợp lệ" }, 400);
       this.sql.exec("DELETE FROM push_tokens WHERE token = ? AND user_id != ?", token, user.id);
       this.sql.exec("INSERT OR REPLACE INTO push_tokens (user_id, token, updated_at) VALUES (?, ?, ?)", user.id, token, Date.now());
+      return jsonResponse({ ok: true });
+    }
+
+    if (pathname === "/api/push/web/subscribe" && request.method === "POST") {
+      const body = await request.json().catch(() => ({}));
+      const endpoint = String(body.endpoint || "").trim();
+      const p256dh = String(body.keys?.p256dh || "").trim();
+      const auth = String(body.keys?.auth || "").trim();
+      const ua = String(body.userAgent || "").slice(0, 200);
+      if (!isValidPushEndpoint(endpoint)) {
+        return jsonResponse({ error: "Endpoint Web Push không hợp lệ" }, 400);
+      }
+      if (!isValidSubscriptionKeys(p256dh, auth)) {
+        return jsonResponse({ error: "Khóa mã hóa Web Push không hợp lệ" }, 400);
+      }
+      this.sql.exec(
+        "INSERT OR REPLACE INTO web_push_subscriptions (endpoint, user_id, p256dh, auth, user_agent, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+        endpoint, user.id, p256dh, auth, ua, Date.now()
+      );
+      this.webPushUserEmpty.delete(user.id);
+      return jsonResponse({ ok: true });
+    }
+
+    if (pathname === "/api/push/web/unsubscribe" && request.method === "POST") {
+      const body = await request.json().catch(() => ({}));
+      const endpoint = String(body.endpoint || "").trim();
+      if (endpoint) {
+        this.sql.exec("DELETE FROM web_push_subscriptions WHERE endpoint = ? AND user_id = ?", endpoint, user.id);
+      }
       return jsonResponse({ ok: true });
     }
 

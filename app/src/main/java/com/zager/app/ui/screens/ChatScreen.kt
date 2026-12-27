@@ -199,7 +199,8 @@ fun ChatScreen(
     onActivityAction: (activity: String, action: String, extras: org.json.JSONObject) -> Unit = { _, _, _ -> },
     onLoadActivityState: suspend () -> Unit = {},
     onLoadActivityLeaderboard: suspend () -> Result<com.zager.app.data.ActivityLeaderboardResult> = { Result.failure(Exception("Chưa hỗ trợ")) },
-    onExportWhiteboardUri: (Uri) -> Unit = {}
+    onExportWhiteboardUri: (Uri) -> Unit = {},
+    onRetryMessage: (String) -> Unit = {}
 ) {
     val actRoomKey = remember(currentUserId, friend.id) { com.zager.app.util.ActivitySessionStore.dmRoomKey(currentUserId, friend.id) }
     val allActRooms by com.zager.app.util.ActivitySessionStore.roomsByKey.collectAsState()
@@ -1115,6 +1116,7 @@ fun ChatScreen(
                                         }
                                     }
                                 },
+                                onRetry = { onRetryMessage(message.id) },
                                 onLongPress = { bounds ->
                                     selectedMessageBounds = bounds
                                     selectedMessage = message
@@ -1815,7 +1817,8 @@ private fun MessageBubble(
     onOpenUrl: (String) -> Unit,
     onJumpToReply: () -> Unit,
     onLongPress: (Rect?) -> Unit,
-    onDoubleTap: () -> Unit = {}
+    onDoubleTap: () -> Unit = {},
+    onRetry: () -> Unit = {}
 ) {
     val zc = com.zager.app.ui.theme.LocalZagerColors.current
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
@@ -2150,11 +2153,20 @@ private fun MessageBubble(
             }
 
             Spacer(modifier = Modifier.height(3.dp))
+            val statusLabel = when (message.status) {
+                "READ" -> "đã đọc"
+                "DELIVERED" -> "đã nhận"
+                "QUEUED" -> "đang chờ mạng"
+                "FAILED" -> "gửi lỗi • chạm thử lại"
+                else -> "đã gửi"
+            }
             Text(
-                text = FileUtils.formatTimeShort(message.timestamp) + if (isMe) "  ${when (message.status) { "READ" -> "đã đọc"; "DELIVERED" -> "đã nhận"; "QUEUED" -> "đang chờ mạng"; else -> "đã gửi" }}" else "",
-                color = textColor.copy(alpha = 0.65f),
+                text = FileUtils.formatTimeShort(message.timestamp) + if (isMe) "  $statusLabel" else "",
+                color = if (isMe && message.status == "FAILED") MaterialTheme.colorScheme.error else textColor.copy(alpha = 0.65f),
                 fontSize = 10.sp,
-                modifier = Modifier.align(Alignment.End)
+                modifier = Modifier
+                    .align(Alignment.End)
+                    .let { mod -> if (isMe && message.status == "FAILED") mod.clickable { onRetry() } else mod }
             )
         }
         if (heartScale > 0.05f) {

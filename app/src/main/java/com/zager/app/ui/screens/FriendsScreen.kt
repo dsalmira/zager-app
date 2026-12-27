@@ -426,12 +426,14 @@ fun FriendsScreen(
                                 isTyping = item.friend.id in typingUsers,
                                 typingMode = typingModes[item.friend.id] ?: "typing",
                                 avatarUrl = item.friend.avatarFileId?.let(resolveFileUrl),
+                                isLocked = "dm:${item.friend.id}" in lockedChatKeys,
                                 onClick = { onSelectFriend(item.friend) },
                                 onLongClick = { actionFriend = item.friend }
                             )
                             is MainConversationItem.Group -> GroupConversationRow(
                                 group = item.group,
                                 avatarUrl = item.group.avatarFileId?.let(resolveFileUrl),
+                                isLocked = "group:${item.group.id}" in lockedChatKeys,
                                 onClick = { onSelectGroup(item.group) },
                                 onLongClick = { actionGroup = item.group }
                             )
@@ -464,9 +466,10 @@ fun FriendsScreen(
                         val peerId = if (message.fromUserId == currentUser.id) message.toUserId else message.fromUserId
                         val peer = friends.firstOrNull { it.id == peerId }
                         if (peer != null) {
+                            val isSearchLocked = "dm:${peer.id}" in lockedChatKeys
                             Column(Modifier.fillMaxWidth().clickable { onSelectFriend(peer) }.padding(horizontal = 18.dp, vertical = 10.dp)) {
-                                Text(peer.displayName, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                                Text(message.content.ifBlank { message.fileName ?: "Tệp đính kèm" }, maxLines = 2, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onBackground)
+                                Text((if (isSearchLocked) "🔒 " else "") + peer.displayName, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                                Text(if (isSearchLocked) "Tin nhắn đã khóa" else message.content.ifBlank { message.fileName ?: "Tệp đính kèm" }, maxLines = 2, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onBackground)
                                 Text(FileUtils.formatTimeShort(message.timestamp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             HorizontalDivider(Modifier.padding(start = 18.dp))
@@ -500,12 +503,14 @@ fun FriendsScreen(
                                 isTyping = item.friend.id in typingUsers,
                                 typingMode = typingModes[item.friend.id] ?: "typing",
                                 avatarUrl = item.friend.avatarFileId?.let(resolveFileUrl),
+                                isLocked = "dm:${item.friend.id}" in lockedChatKeys,
                                 onClick = { onSelectFriend(item.friend) },
                                 onLongClick = { actionFriend = item.friend }
                             )
                             is MainConversationItem.Group -> GroupConversationRow(
                                 group = item.group,
                                 avatarUrl = item.group.avatarFileId?.let(resolveFileUrl),
+                                isLocked = "group:${item.group.id}" in lockedChatKeys,
                                 onClick = { onSelectGroup(item.group) },
                                 onLongClick = { actionGroup = item.group }
                             )
@@ -759,6 +764,7 @@ private fun FriendRow(
     isTyping: Boolean = false,
     typingMode: String = "typing",
     avatarUrl: String?,
+    isLocked: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
@@ -802,7 +808,7 @@ private fun FriendRow(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = (if (friend.pinned) "📌 " else "") + friend.displayName + (if (friend.muted) " 🔕" else ""),
+                    text = (if (friend.pinned) "📌 " else "") + (if (isLocked) "🔒 " else "") + friend.displayName + (if (friend.muted) " 🔕" else ""),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = if (friend.unreadCount > 0) FontWeight.Bold else FontWeight.SemiBold,
                     maxLines = 1,
@@ -822,13 +828,14 @@ private fun FriendRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = when {
+                        isLocked -> "Tin nhắn đã khóa"
                         isTyping && typingMode == "recording" -> "🎙️ Đang ghi âm..."
                         isTyping -> "Đang nhập..."
                         else -> friend.lastMessage
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (isTyping) zc.accentText else if (friend.unreadCount > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = if (isTyping || friend.unreadCount > 0) FontWeight.Medium else FontWeight.Normal,
+                    color = if (!isLocked && isTyping) zc.accentText else if (friend.unreadCount > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = if ((!isLocked && isTyping) || friend.unreadCount > 0) FontWeight.Medium else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -861,6 +868,7 @@ private fun FriendRow(
 private fun GroupConversationRow(
     group: GroupInfo,
     avatarUrl: String?,
+    isLocked: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
@@ -900,7 +908,7 @@ private fun GroupConversationRow(
                     }
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = (if (group.pinned) "📌 " else "") + group.name + (if (group.muted) " 🔕" else ""),
+                        text = (if (group.pinned) "📌 " else "") + (if (isLocked) "🔒 " else "") + group.name + (if (group.muted) " 🔕" else ""),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -916,7 +924,7 @@ private fun GroupConversationRow(
             }
             Spacer(modifier = Modifier.height(3.dp))
             Text(
-                text = group.lastMessage.ifBlank { "${group.members.size} thành viên" },
+                text = if (isLocked) "Tin nhắn nhóm đã khóa" else group.lastMessage.ifBlank { "${group.members.size} thành viên" },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,

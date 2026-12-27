@@ -1027,25 +1027,66 @@ fun ChatFolderDialog(
 @Composable
 fun ChatLockPinDialog(
     title: String,
-    expectedPin: String,
+    expectedPin: String = "",
     isSettingNew: Boolean,
+    verifyPin: ((String) -> Boolean)? = null,
+    allowBiometric: Boolean = true,
     onSuccess: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val activity = context as? androidx.fragment.app.FragmentActivity
+    val hasBio = remember(context, isSettingNew, allowBiometric) {
+        !isSettingNew && allowBiometric && com.zager.app.util.BiometricHelper.canUseBiometric(context)
+    }
     var pin by remember { mutableStateOf("") }
     var err by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(hasBio, activity) {
+        if (hasBio && activity != null) {
+            com.zager.app.util.BiometricHelper.prompt(
+                activity = activity,
+                title = title,
+                subtitle = "Chạm vân tay hoặc quét khuôn mặt để mở",
+                negativeText = "Dùng mã PIN",
+                onSuccess = { onSuccess("") }
+            )
+        }
+    }
+
     SoftGlassDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(shape = SoftGlassFieldShape, 
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    shape = SoftGlassFieldShape,
                     value = pin,
                     onValueChange = { if (it.length <= 6) { pin = it.filter(Char::isDigit); err = null } },
                     label = { Text(if (isSettingNew) "Đặt mã PIN khóa đoạn chat (4-6 số)" else "Nhập mã PIN để mở đoạn chat") },
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword
+                    ),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (hasBio && activity != null) {
+                    TextButton(
+                        onClick = {
+                            com.zager.app.util.BiometricHelper.prompt(
+                                activity = activity,
+                                title = title,
+                                subtitle = "Chạm vân tay hoặc quét khuôn mặt để mở",
+                                negativeText = "Dùng mã PIN",
+                                onSuccess = { onSuccess("") }
+                            )
+                        },
+                        modifier = Modifier.align(Alignment.Start)
+                    ) {
+                        Text("Dùng vân tay / khuôn mặt")
+                    }
+                }
                 if (err != null) Text(err ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
         },
@@ -1054,7 +1095,8 @@ fun ChatLockPinDialog(
                 if (isSettingNew) {
                     if (pin.length < 4) err = "Cần ít nhất 4 chữ số" else onSuccess(pin)
                 } else {
-                    if (pin == expectedPin) onSuccess(pin) else err = "Sai mã PIN"
+                    val ok = verifyPin?.invoke(pin) ?: (pin == expectedPin)
+                    if (ok) onSuccess(pin) else err = "Sai mã PIN"
                 }
             }) { Text("Xác nhận") }
         },
