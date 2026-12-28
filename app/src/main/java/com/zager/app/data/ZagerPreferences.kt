@@ -100,7 +100,15 @@ class ZagerPreferences(context: Context) {
 
     fun getSavedUserName(): String = prefs.getString(KEY_USER_NAME, "Tôi") ?: "Tôi"
     fun savePushToken(token: String) { prefs.edit().putString(KEY_PUSH_TOKEN, token).apply() }
-    fun getPushToken(): String? = prefs.getString(KEY_PUSH_TOKEN, null)
+    fun getPushToken(): String? = prefs.getString(KEY_PUSH_TOKEN, null)?.takeIf { it.isNotBlank() }
+
+    fun getOrCreateDevicePushId(): String {
+        val existing = prefs.getString(KEY_DEVICE_PUSH_ID, null)
+        if (!existing.isNullOrBlank()) return existing
+        val created = java.util.UUID.randomUUID().toString()
+        prefs.edit().putString(KEY_DEVICE_PUSH_ID, created).apply()
+        return created
+    }
 
     fun isAppLockEnabled(): Boolean = !prefs.getString(KEY_APP_PIN_HASH, null).isNullOrBlank()
 
@@ -333,6 +341,7 @@ class ZagerPreferences(context: Context) {
         private const val KEY_USER_ID = "user_id"
         private const val KEY_USER_NAME = "user_display_name"
         private const val KEY_PUSH_TOKEN = "fcm_push_token"
+        private const val KEY_DEVICE_PUSH_ID = "device_push_id"
         private const val KEY_APP_PIN_HASH = "app_pin_sha256"
         private const val KEY_APP_PIN_SALT = "app_pin_salt"
         private const val KEY_LOCKED_CHATS = "locked_chat_keys"

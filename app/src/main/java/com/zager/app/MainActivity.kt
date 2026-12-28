@@ -459,18 +459,17 @@ private fun ZagerOnlineApp(
     fun syncFcmToken(tok: String, force: Boolean = false) {
         val now = System.currentTimeMillis()
         if (!force && !lastFcmSyncFailed && now - lastFcmSyncAt < 300_000L) return
+        val deviceId = prefs.getOrCreateDevicePushId()
         if (!prefs.settings.value.notificationsEnabled) {
-            val savedPush = prefs.getPushToken()
-            if (!savedPush.isNullOrBlank()) {
-                scope.launch { api.unregisterPushToken(ZagerPreferences.DEFAULT_SERVER_URL, tok, savedPush) }
-            }
+            val savedPush = prefs.getPushToken().orEmpty()
+            scope.launch { api.unregisterPushToken(ZagerPreferences.DEFAULT_SERVER_URL, tok, savedPush, deviceId) }
             return
         }
         lastFcmSyncAt = now
         lastFcmSyncFailed = false
         prefs.getPushToken()?.let { savedPush ->
             scope.launch {
-                api.registerPushToken(ZagerPreferences.DEFAULT_SERVER_URL, tok, savedPush)
+                api.registerPushToken(ZagerPreferences.DEFAULT_SERVER_URL, tok, savedPush, deviceId)
                     .onFailure { lastFcmSyncFailed = true }
             }
         }
@@ -479,7 +478,7 @@ private fun ZagerOnlineApp(
                 .addOnSuccessListener { freshToken ->
                     prefs.savePushToken(freshToken)
                     scope.launch {
-                        api.registerPushToken(ZagerPreferences.DEFAULT_SERVER_URL, tok, freshToken)
+                        api.registerPushToken(ZagerPreferences.DEFAULT_SERVER_URL, tok, freshToken, deviceId)
                             .onFailure { lastFcmSyncFailed = true }
                     }
                 }
@@ -1046,6 +1045,9 @@ private fun ZagerOnlineApp(
     fun onAuthenticated(tok: String, acc: UserAccount) {
         prefs.saveAuthToken(tok)
         prefs.saveUserIdentity(acc.id, acc.displayName)
+        runCatching {
+            androidx.core.content.pm.ShortcutManagerCompat.removeDynamicShortcuts(context, listOf("chat_${acc.id}"))
+        }
         authToken = tok
         currentUser = acc
         pinLocked = prefs.isAppLockEnabled()
@@ -3000,10 +3002,9 @@ private fun ZagerOnlineApp(
                             if (settings.keepBackgroundService) ZagerBackgroundService.start(context)
                         } else {
                             ZagerBackgroundService.stop(context)
-                            val pushTok = prefs.getPushToken()
-                            if (!pushTok.isNullOrBlank()) {
-                                scope.launch { api.unregisterPushToken(ZagerPreferences.DEFAULT_SERVER_URL, token, pushTok) }
-                            }
+                            val pushTok = prefs.getPushToken().orEmpty()
+                            val deviceId = prefs.getOrCreateDevicePushId()
+                            scope.launch { api.unregisterPushToken(ZagerPreferences.DEFAULT_SERVER_URL, token, pushTok, deviceId) }
                         }
                     },
                     onToggleKeepBackgroundService = { enabled ->
@@ -3080,10 +3081,13 @@ private fun ZagerOnlineApp(
                             api.revokeDevice(ZagerPreferences.DEFAULT_SERVER_URL, token, device.id).onSuccess { current ->
                                 if (current) {
                                     val prevTok = authToken
-                                    val prevPush = prefs.getPushToken()
-                                    if (prevTok != null && !prevPush.isNullOrBlank()) {
-                                        scope.launch { api.unregisterPushToken(ZagerPreferences.DEFAULT_SERVER_URL, prevTok, prevPush) }
+                                    val prevPush = prefs.getPushToken().orEmpty()
+                                    val deviceId = prefs.getOrCreateDevicePushId()
+                                    if (prevTok != null) {
+                                        scope.launch { api.unregisterPushToken(ZagerPreferences.DEFAULT_SERVER_URL, prevTok, prevPush, deviceId) }
                                     }
+                                    prefs.savePushToken("")
+                                    runCatching { FirebaseMessaging.getInstance().deleteToken() }
                                     api.disconnectWebSocket()
                                     ZagerBackgroundService.stop(context)
                                     prefs.clearAuthToken()
@@ -3121,10 +3125,13 @@ private fun ZagerOnlineApp(
                     },
                     onLogout = {
                         val prevTok = authToken
-                        val prevPush = prefs.getPushToken()
-                        if (prevTok != null && !prevPush.isNullOrBlank()) {
-                            scope.launch { api.unregisterPushToken(ZagerPreferences.DEFAULT_SERVER_URL, prevTok, prevPush) }
+                        val prevPush = prefs.getPushToken().orEmpty()
+                        val deviceId = prefs.getOrCreateDevicePushId()
+                        if (prevTok != null) {
+                            scope.launch { api.unregisterPushToken(ZagerPreferences.DEFAULT_SERVER_URL, prevTok, prevPush, deviceId) }
                         }
+                        prefs.savePushToken("")
+                        runCatching { FirebaseMessaging.getInstance().deleteToken() }
                         ZagerBackgroundService.stop(context)
                         api.disconnectWebSocket()
                         prefs.clearAuthToken()

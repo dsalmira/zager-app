@@ -125,9 +125,11 @@ class ZagerApiClient {
         }
     }
 
-    suspend fun registerPushToken(baseUrl: String, authToken: String, pushToken: String) = withContext(Dispatchers.IO) {
+    suspend fun registerPushToken(baseUrl: String, authToken: String, pushToken: String, deviceId: String? = null) = withContext(Dispatchers.IO) {
         runCatching {
-            val body = JSONObject().put("token", pushToken).toString()
+            val json = JSONObject().put("token", pushToken)
+            if (!deviceId.isNullOrBlank()) json.put("deviceId", deviceId)
+            val body = json.toString()
             val request = Request.Builder()
                 .url("${normalizeBaseUrl(baseUrl)}/api/push/register")
                 .header("Authorization", "Bearer $authToken")
@@ -139,9 +141,11 @@ class ZagerApiClient {
         }
     }
 
-    suspend fun unregisterPushToken(baseUrl: String, authToken: String, pushToken: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun unregisterPushToken(baseUrl: String, authToken: String, pushToken: String, deviceId: String? = null): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val body = JSONObject().put("token", pushToken).toString()
+            val json = JSONObject().put("token", pushToken)
+            if (!deviceId.isNullOrBlank()) json.put("deviceId", deviceId)
+            val body = json.toString()
             val request = Request.Builder()
                 .url("${normalizeBaseUrl(baseUrl)}/api/push/unregister")
                 .header("Authorization", "Bearer $authToken")

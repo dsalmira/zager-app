@@ -1726,6 +1726,8 @@ export class ZagerHub extends DurableObject {
       return diag;
     }
     const dataPayload = {
+      recipientId: String(userId || ""),
+      senderId: String(extraData?.senderId || friendId || ""),
       friendId: String(friendId || ""),
       title: String(title || "Zager").slice(0, 100),
       body: String(body || "Bạn có thông báo mới").slice(0, 1000),
@@ -1822,7 +1824,7 @@ export class ZagerHub extends DurableObject {
     try {
       const sv = this.sql.exec("SELECT value FROM server_config WHERE key = 'schema_version'").toArray()[0]?.value;
       ver = Number(sv || 0) || 0;
-      if (ver >= 16) {
+      if (ver >= 17) {
         this.schemaReady = true;
         return;
       }
@@ -2313,7 +2315,17 @@ export class ZagerHub extends DurableObject {
         }
       }
     }
-    this.sql.exec("INSERT OR REPLACE INTO server_config (key, value, updated_at) VALUES ('schema_version', '16', ?)", Date.now());
+    if (ver < 17) {
+      try {
+        this.sql.exec("ALTER TABLE push_tokens ADD COLUMN device_id TEXT");
+      } catch (e) {
+        if (!/duplicate column|already exists/i.test(String(e?.message || e))) throw e;
+      }
+      try {
+        this.sql.exec("CREATE INDEX IF NOT EXISTS idx_push_tokens_device ON push_tokens(device_id)");
+      } catch {}
+    }
+    this.sql.exec("INSERT OR REPLACE INTO server_config (key, value, updated_at) VALUES ('schema_version', '17', ?)", Date.now());
     this.serverConfigCache = null;
     this.schemaReady = true;
   }
@@ -3944,10 +3956,22 @@ export class ZagerHub extends DurableObject {
     if (pathname === "/api/push/register" && request.method === "POST") {
       const body = await request.json().catch(() => ({}));
       const token = String(body.token || "").trim();
+      const deviceId = String(body.deviceId || "").trim().slice(0, 128);
       if (token.length < 20 || token.length > 4096) return jsonResponse({ error: "FCM token không hợp lệ" }, 400);
-      const prevOwners = this.sql.exec("SELECT user_id FROM push_tokens WHERE token = ? AND user_id != ?", token, user.id).toArray();
+      const prevOwners = deviceId
+        ? this.sql.exec(
+          "SELECT DISTINCT user_id FROM push_tokens WHERE (token = ? AND user_id != ?) OR (device_id = ? AND token != ?)",
+          token, user.id, deviceId, token
+        ).toArray()
+        : this.sql.exec("SELECT user_id FROM push_tokens WHERE token = ? AND user_id != ?", token, user.id).toArray();
       this.sql.exec("DELETE FROM push_tokens WHERE token = ? AND user_id != ?", token, user.id);
-      this.sql.exec("INSERT OR REPLACE INTO push_tokens (user_id, token, updated_at) VALUES (?, ?, ?)", user.id, token, Date.now());
+      if (deviceId) {
+        this.sql.exec("DELETE FROM push_tokens WHERE device_id = ? AND token != ?", deviceId, token);
+      }
+      this.sql.exec(
+        "INSERT OR REPLACE INTO push_tokens (user_id, token, updated_at, device_id) VALUES (?, ?, ?, ?)",
+        user.id, token, Date.now(), deviceId || null
+      );
       this.sql.exec(
         "DELETE FROM push_tokens WHERE user_id = ? AND token NOT IN (SELECT token FROM push_tokens WHERE user_id = ? ORDER BY updated_at DESC LIMIT 5)",
         user.id, user.id
@@ -3960,10 +3984,14 @@ export class ZagerHub extends DurableObject {
     if (pathname === "/api/push/unregister" && request.method === "POST") {
       const body = await request.json().catch(() => ({}));
       const token = String(body.token || "").trim();
+      const deviceId = String(body.deviceId || "").trim().slice(0, 128);
       if (token) {
         this.sql.exec("DELETE FROM push_tokens WHERE token = ? AND user_id = ?", token, user.id);
-        this.invalidateFcmTokens(user.id);
       }
+      if (deviceId) {
+        this.sql.exec("DELETE FROM push_tokens WHERE device_id = ? AND user_id = ?", deviceId, user.id);
+      }
+      if (token || deviceId) this.invalidateFcmTokens(user.id);
       return jsonResponse({ ok: true });
     }
 
@@ -4756,7 +4784,7 @@ export class ZagerHub extends DurableObject {
             pushTitle,
             preview || "Tin nhắn nhóm mới",
             user.avatar_file_id || null,
-            { kind: "message", groupId, messageId: `g_${message.id}` }
+            { kind: "message", groupId, senderId: user.id, messageId: `g_${message.id}` }
           ).catch(() => {});
         }
         return jsonResponse({ message }, 201);
@@ -5552,7 +5580,7 @@ export class ZagerHub extends DurableObject {
               gTitle,
               gPreview || "Tin nhắn nhóm mới",
               user.avatar_file_id || null,
-              { kind: "message", groupId: tid, messageId: `g_${gmsg.id}` }
+              { kind: "message", groupId: tid, senderId: user.id, messageId: `g_${gmsg.id}` }
             ).catch(() => {});
           }
           forwardedCount++;
@@ -6054,7 +6082,7 @@ export class ZagerHub extends DurableObject {
             gTitle,
             s.content || "Tin nhắn nhóm mới",
             sender.avatar_file_id || null,
-            { kind: "message", groupId: s.target_id, messageId: `g_${gmsg.id}` }
+            { kind: "message", groupId: s.target_id, senderId: s.user_id, messageId: `g_${gmsg.id}` }
           ).catch(() => {});
         }
       }

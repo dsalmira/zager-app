@@ -13,8 +13,8 @@ android {
         applicationId = "com.zager.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 59
-        versionName = "14.5.1"
+        versionCode = 60
+        versionName = "14.5.2"
 
         vectorDrawables {
             useSupportLibrary = true

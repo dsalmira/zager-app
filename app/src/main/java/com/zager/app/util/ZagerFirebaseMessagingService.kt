@@ -1,5 +1,6 @@
 package com.zager.app.util
 
+import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import com.zager.app.ZagerApp
@@ -15,8 +16,9 @@ class ZagerFirebaseMessagingService : FirebaseMessagingService() {
         prefs.savePushToken(token)
         if (!prefs.settings.value.notificationsEnabled) return
         val authToken = prefs.getAuthToken() ?: return
+        val deviceId = prefs.getOrCreateDevicePushId()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            ZagerApp.api.registerPushToken(ZagerPreferences.DEFAULT_SERVER_URL, authToken, token)
+            ZagerApp.api.registerPushToken(ZagerPreferences.DEFAULT_SERVER_URL, authToken, token, deviceId)
         }
     }
 
@@ -25,6 +27,41 @@ class ZagerFirebaseMessagingService : FirebaseMessagingService() {
         val prefs = ZagerPreferences(applicationContext)
         val kind = data["kind"] ?: "message"
         val avatarFileId = data["avatarFileId"]?.takeIf { it.isNotBlank() && it != "null" }
+
+        // Guard against stray FCM pushes meant for another account previously on this phone,
+        // and never pop a notification/bubble of the currently signed-in user themselves.
+        if (kind != "test") {
+            val meId = prefs.getSavedUserId()
+            if (meId.isNullOrBlank()) return
+            val recipientId = data["recipientId"]?.takeIf { it.isNotBlank() && it != "null" }
+            if (recipientId != null && recipientId != meId) {
+                val authToken = prefs.getAuthToken()
+                if (!authToken.isNullOrBlank() && prefs.settings.value.notificationsEnabled) {
+                    val deviceId = prefs.getOrCreateDevicePushId()
+                    runCatching {
+                        FirebaseMessaging.getInstance().deleteToken().addOnCompleteListener {
+                            runCatching {
+                                FirebaseMessaging.getInstance().token.addOnSuccessListener { fresh ->
+                                    prefs.savePushToken(fresh)
+                                    CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                                        ZagerApp.api.registerPushToken(
+                                            ZagerPreferences.DEFAULT_SERVER_URL,
+                                            authToken,
+                                            fresh,
+                                            deviceId
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                return
+            }
+            val senderId = data["senderId"]?.takeIf { it.isNotBlank() && it != "null" }
+                ?: data["friendId"]?.takeIf { it.isNotBlank() && it != "null" }
+            if (senderId != null && senderId == meId && kind != "call_end") return
+        }
 
         when (kind) {
             "call_invite" -> {
