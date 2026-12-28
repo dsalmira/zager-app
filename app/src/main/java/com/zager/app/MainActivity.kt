@@ -242,12 +242,21 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             return
         }
         val gid = intent?.getStringExtra(NotificationHelper.EXTRA_OPEN_GROUP_ID)
+            ?: intent?.getStringExtra("groupId")?.takeIf { it.isNotBlank() && it != "null" }
         if (!gid.isNullOrBlank()) {
+            intent?.removeExtra(NotificationHelper.EXTRA_OPEN_GROUP_ID)
+            intent?.removeExtra("groupId")
             ZagerApp.pendingOpenGroupId.value = gid
             return
         }
+        val kindExtra = intent?.getStringExtra("kind")
         val fid = intent?.getStringExtra(NotificationHelper.EXTRA_OPEN_FRIEND_ID)
+            ?: if (kindExtra != "test" && kindExtra != "activity") {
+                intent?.getStringExtra("friendId")?.takeIf { it.isNotBlank() && it != "null" }
+            } else null
         if (!fid.isNullOrBlank()) {
+            intent?.removeExtra(NotificationHelper.EXTRA_OPEN_FRIEND_ID)
+            intent?.removeExtra("friendId")
             ZagerApp.pendingOpenFriendId.value = fid
         } else if (intent?.data?.scheme == "zager" && intent.data?.host == "user") {
             intent.data?.lastPathSegment?.removePrefix("@")?.takeIf { it.isNotBlank() }?.let { ZagerApp.pendingAddUsername.value = it }
@@ -443,22 +452,104 @@ private fun ZagerOnlineApp(
     var activeP2PSession by remember { mutableStateOf<P2PTransferSession?>(null) }
     var p2pAccepted by remember { mutableStateOf(false) }
     val p2pSignals = remember { MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 64) }
+    var lastFcmSyncAt by remember { mutableStateOf(0L) }
+    var lastFcmSyncFailed by remember { mutableStateOf(false) }
+
+    fun syncFcmToken(tok: String, force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && !lastFcmSyncFailed && now - lastFcmSyncAt < 300_000L) return
+        if (!prefs.settings.value.notificationsEnabled) {
+            val savedPush = prefs.getPushToken()
+            if (!savedPush.isNullOrBlank()) {
+                scope.launch { api.unregisterPushToken(ZagerPreferences.DEFAULT_SERVER_URL, tok, savedPush) }
+            }
+            return
+        }
+        lastFcmSyncAt = now
+        lastFcmSyncFailed = false
+        prefs.getPushToken()?.let { savedPush ->
+            scope.launch {
+                api.registerPushToken(ZagerPreferences.DEFAULT_SERVER_URL, tok, savedPush)
+                    .onFailure { lastFcmSyncFailed = true }
+            }
+        }
+        runCatching {
+            FirebaseMessaging.getInstance().token
+                .addOnSuccessListener { freshToken ->
+                    prefs.savePushToken(freshToken)
+                    scope.launch {
+                        api.registerPushToken(ZagerPreferences.DEFAULT_SERVER_URL, tok, freshToken)
+                            .onFailure { lastFcmSyncFailed = true }
+                    }
+                }
+                .addOnFailureListener {
+                    lastFcmSyncFailed = true
+                }
+        }.onFailure { lastFcmSyncFailed = true }
+    }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) { }
+    ) { granted ->
+        if (granted) {
+            NotificationHelper.ensureChannels(context)
+            authToken?.let { syncFcmToken(it, force = true) }
+        }
+    }
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, authToken, settings.keepBackgroundService, route) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     ZagerApp.isAppInForeground = true
-                    if (!restoringSession) {
+                    val tok = authToken
+                    if (tok != null) {
+                        api.ensureWebSocketConnected(ZagerPreferences.DEFAULT_SERVER_URL, tok)
+                        if (!restoringSession) {
+                            scope.launch { refreshServerConfig(manual = false) }
+                            scope.launch {
+                                api.getFriends(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { loaded ->
+                                    loaded.forEach { prefs.saveFriendAvatarFileId(it.id, it.avatarFileId) }
+                                    val openPeer = (route as? ZagerRoute.Chat)?.friendId
+                                    friends = if (openPeer != null) loaded.map { if (it.id == openPeer) it.copy(unreadCount = 0) else it } else loaded
+                                }
+                                api.getGroups(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { loaded ->
+                                    groups = loaded
+                                    currentUser?.id?.let { uid ->
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            ZagerApp.localDb.saveGroups(uid, loaded)
+                                        }
+                                    }
+                                }
+                                val openChatId = (route as? ZagerRoute.Chat)?.friendId
+                                if (!openChatId.isNullOrBlank()) {
+                                    api.getMessages(ZagerPreferences.DEFAULT_SERVER_URL, tok, openChatId).onSuccess { msgs ->
+                                        chatMessages = msgs
+                                        currentUser?.id?.let { uid -> prefs.saveCachedMessages(uid, openChatId, msgs) }
+                                    }
+                                }
+                                val openGroupId = (route as? ZagerRoute.GroupChat)?.groupId
+                                if (!openGroupId.isNullOrBlank()) {
+                                    api.getGroupMessages(ZagerPreferences.DEFAULT_SERVER_URL, tok, openGroupId).onSuccess { msgs ->
+                                        groupMessages = msgs
+                                    }
+                                }
+                            }
+                        }
+                    } else if (!restoringSession) {
                         scope.launch { refreshServerConfig(manual = false) }
                     }
                 }
                 Lifecycle.Event.ON_PAUSE -> ZagerApp.isAppInForeground = false
-                Lifecycle.Event.ON_STOP -> if (prefs.isAppLockEnabled() && authToken != null) pinLocked = true
+                Lifecycle.Event.ON_STOP -> {
+                    if (prefs.isAppLockEnabled() && authToken != null) pinLocked = true
+                    if (!settings.keepBackgroundService &&
+                        route !is ZagerRoute.Call &&
+                        !com.zager.app.util.ListenTogetherService.isRunning
+                    ) {
+                        api.disconnectWebSocket()
+                    }
+                }
                 else -> Unit
             }
         }
@@ -667,11 +758,17 @@ private fun ZagerOnlineApp(
             pendingUnlockTarget = "gỡ khóa đoạn chat" to {
                 prefs.toggleChatLocked(chatKey)
                 lockedChatKeys = prefs.getLockedChatKeys()
+                authToken?.let { tok ->
+                    scope.launch { api.syncChatLockedFlag(ZagerPreferences.DEFAULT_SERVER_URL, tok, chatKey, false) }
+                }
                 Toast.makeText(context, "Đã mở khóa đoạn chat", Toast.LENGTH_SHORT).show()
             }
         } else {
             val nowLocked = prefs.toggleChatLocked(chatKey)
             lockedChatKeys = prefs.getLockedChatKeys()
+            authToken?.let { tok ->
+                scope.launch { api.syncChatLockedFlag(ZagerPreferences.DEFAULT_SERVER_URL, tok, chatKey, nowLocked) }
+            }
             Toast.makeText(context, if (nowLocked) "Đã khóa đoạn chat" else "Đã mở khóa đoạn chat", Toast.LENGTH_SHORT).show()
         }
     }
@@ -954,16 +1051,19 @@ private fun ZagerOnlineApp(
         currentUser = acc
         pinLocked = prefs.isAppLockEnabled()
         api.ensureWebSocketConnected(ZagerPreferences.DEFAULT_SERVER_URL, tok)
-        if (settings.notificationsEnabled) {
+        if (settings.notificationsEnabled && settings.keepBackgroundService) {
             ZagerBackgroundService.start(context)
+        } else {
+            ZagerBackgroundService.stop(context)
         }
-        prefs.getPushToken()?.let { pushToken ->
-            scope.launch { api.registerPushToken(ZagerPreferences.DEFAULT_SERVER_URL, tok, pushToken) }
-        }
-        runCatching {
-            FirebaseMessaging.getInstance().token.addOnSuccessListener { pushToken ->
-                prefs.savePushToken(pushToken)
-                scope.launch { api.registerPushToken(ZagerPreferences.DEFAULT_SERVER_URL, tok, pushToken) }
+        syncFcmToken(tok, force = true)
+        if (!prefs.hasSyncedLockedChatsV145()) {
+            val lockedNow = prefs.getLockedChatKeys()
+            scope.launch {
+                for (key in lockedNow) {
+                    api.syncChatLockedFlag(ZagerPreferences.DEFAULT_SERVER_URL, tok, key, true)
+                }
+                prefs.markSyncedLockedChatsV145()
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !NotificationHelper.hasNotificationPermission(context)) {
@@ -1373,6 +1473,10 @@ private fun ZagerOnlineApp(
                 if (uid != null) {
                     ZagerApp.localDb.resetAllPendingBackoff(uid)
                     outboxWakeFlow.tryEmit(Unit)
+                    val tok = authToken
+                    if (tok != null && prefs.settings.value.notificationsEnabled) {
+                        syncFcmToken(tok, force = false)
+                    }
                 }
             }
         }
@@ -2890,8 +2994,27 @@ private fun ZagerOnlineApp(
                     onSelectChatFontSize = { prefs.setChatFontSize(it) },
                     onToggleNotifications = { enabled ->
                         prefs.setNotificationsEnabled(enabled)
-                        if (enabled) ZagerBackgroundService.start(context)
+                        if (enabled) {
+                            syncFcmToken(token, force = true)
+                            if (settings.keepBackgroundService) ZagerBackgroundService.start(context)
+                        } else {
+                            ZagerBackgroundService.stop(context)
+                            val pushTok = prefs.getPushToken()
+                            if (!pushTok.isNullOrBlank()) {
+                                scope.launch { api.unregisterPushToken(ZagerPreferences.DEFAULT_SERVER_URL, token, pushTok) }
+                            }
+                        }
+                    },
+                    onToggleKeepBackgroundService = { enabled ->
+                        prefs.setKeepBackgroundService(enabled)
+                        if (enabled && settings.notificationsEnabled) ZagerBackgroundService.start(context)
                         else ZagerBackgroundService.stop(context)
+                    },
+                    onLoadPushStatus = {
+                        api.getPushStatus(ZagerPreferences.DEFAULT_SERVER_URL, token)
+                    },
+                    onSendTestPush = { delaySec ->
+                        api.sendTestPush(ZagerPreferences.DEFAULT_SERVER_URL, token, delaySec)
                     },
                     searchable = privacySettings.searchable,
                     allowFriendAdd = privacySettings.allowFriendAdd,
@@ -2955,6 +3078,11 @@ private fun ZagerOnlineApp(
                         scope.launch {
                             api.revokeDevice(ZagerPreferences.DEFAULT_SERVER_URL, token, device.id).onSuccess { current ->
                                 if (current) {
+                                    val prevTok = authToken
+                                    val prevPush = prefs.getPushToken()
+                                    if (prevTok != null && !prevPush.isNullOrBlank()) {
+                                        scope.launch { api.unregisterPushToken(ZagerPreferences.DEFAULT_SERVER_URL, prevTok, prevPush) }
+                                    }
                                     api.disconnectWebSocket()
                                     ZagerBackgroundService.stop(context)
                                     prefs.clearAuthToken()
@@ -2991,6 +3119,11 @@ private fun ZagerOnlineApp(
                         forceShowUpdateDialog = true
                     },
                     onLogout = {
+                        val prevTok = authToken
+                        val prevPush = prefs.getPushToken()
+                        if (prevTok != null && !prevPush.isNullOrBlank()) {
+                            scope.launch { api.unregisterPushToken(ZagerPreferences.DEFAULT_SERVER_URL, prevTok, prevPush) }
+                        }
                         ZagerBackgroundService.stop(context)
                         api.disconnectWebSocket()
                         prefs.clearAuthToken()
@@ -3367,6 +3500,9 @@ private fun ZagerOnlineApp(
                     prefs.setChatLockPin(newPin)
                     prefs.toggleChatLocked(chatKey)
                     lockedChatKeys = prefs.getLockedChatKeys()
+                    authToken?.let { tok ->
+                        scope.launch { api.syncChatLockedFlag(ZagerPreferences.DEFAULT_SERVER_URL, tok, chatKey, true) }
+                    }
                     settingNewChatPinFor = null
                     Toast.makeText(context, "Đã đặt PIN và khóa đoạn chat", Toast.LENGTH_SHORT).show()
                 },

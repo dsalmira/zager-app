@@ -40,6 +40,13 @@
         android:theme="@style/Theme.Zager"
         android:usesCleartextTraffic="false">
 
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="zager_messages_v2" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_zager_notification" />
+
         <activity
             android:name=".MainActivity"
             android:allowEmbedded="true"

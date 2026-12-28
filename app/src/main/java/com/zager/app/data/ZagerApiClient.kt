@@ -139,6 +139,96 @@ class ZagerApiClient {
         }
     }
 
+    suspend fun unregisterPushToken(baseUrl: String, authToken: String, pushToken: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("token", pushToken).toString()
+            val request = Request.Builder()
+                .url("${normalizeBaseUrl(baseUrl)}/api/push/unregister")
+                .header("Authorization", "Bearer $authToken")
+                .post(body.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) error("Không thể gỡ đăng ký thông báo đẩy")
+            }
+        }
+    }
+
+    suspend fun getPushStatus(baseUrl: String, authToken: String): Result<PushStatusInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val request = Request.Builder()
+                .url("${normalizeBaseUrl(baseUrl)}/api/push/status")
+                .header("Authorization", "Bearer $authToken")
+                .get()
+                .build()
+            client.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                val json = JSONObject(raw.ifBlank { "{}" })
+                if (!response.isSuccessful) error(json.optString("error", "Không tải được trạng thái push"))
+                val diag = json.optJSONObject("lastDiag")
+                PushStatusInfo(
+                    fcmConfigured = json.optBoolean("fcmConfigured", false),
+                    androidTokensCount = json.optInt("androidTokensCount", 0),
+                    webSubsCount = json.optInt("webSubsCount", 0),
+                    lastFcmOk = diag?.optInt("fcmOk", 0) ?: 0,
+                    lastFcmFail = diag?.optInt("fcmFail", 0) ?: 0,
+                    lastFcmError = diag?.optString("fcmError")?.takeIf { it.isNotBlank() && it != "null" },
+                    lastWebOk = diag?.optInt("webOk", 0) ?: 0,
+                    lastWebFail = diag?.optInt("webFail", 0) ?: 0,
+                    lastWebError = diag?.optString("webError")?.takeIf { it.isNotBlank() && it != "null" },
+                    lastDiagAt = diag?.optLong("at", 0L) ?: 0L
+                )
+            }
+        }
+    }
+
+    suspend fun sendTestPush(baseUrl: String, authToken: String, delaySec: Int): Result<PushTestResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("delaySec", delaySec.coerceIn(0, 15)).toString()
+            val request = Request.Builder()
+                .url("${normalizeBaseUrl(baseUrl)}/api/push/test")
+                .header("Authorization", "Bearer $authToken")
+                .post(body.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                val json = JSONObject(raw.ifBlank { "{}" })
+                if (!response.isSuccessful) error(json.optString("error", "Không thể gửi thông báo thử"))
+                val diag = json.optJSONObject("diag")
+                PushTestResult(
+                    delayed = json.optBoolean("delayed", false),
+                    delaySec = json.optInt("delaySec", delaySec),
+                    fcmOk = diag?.optInt("fcmOk", 0) ?: 0,
+                    fcmFail = diag?.optInt("fcmFail", 0) ?: 0,
+                    fcmError = diag?.optString("fcmError")?.takeIf { it.isNotBlank() && it != "null" },
+                    fcmTokens = diag?.optInt("fcmTokens", 0) ?: 0,
+                    webOk = diag?.optInt("webOk", 0) ?: 0,
+                    webFail = diag?.optInt("webFail", 0) ?: 0,
+                    webError = diag?.optString("webError")?.takeIf { it.isNotBlank() && it != "null" }
+                )
+            }
+        }
+    }
+
+    suspend fun syncChatLockedFlag(baseUrl: String, authToken: String, chatKey: String, locked: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = normalizeBaseUrl(baseUrl)
+            val endpoint = when {
+                chatKey.startsWith("dm:") -> "$base/api/chat-preferences/${chatKey.removePrefix("dm:")}"
+                chatKey.startsWith("group:") -> "$base/api/groups/${chatKey.removePrefix("group:")}/preferences"
+                else -> return@runCatching
+            }
+            val body = JSONObject().put("locked", locked).toString()
+            val request = Request.Builder()
+                .url(endpoint)
+                .header("Authorization", "Bearer $authToken")
+                .post(body.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) error("Không thể đồng bộ trạng thái khóa đoạn chat")
+            }
+        }
+    }
+
     fun fileUrl(baseUrl: String, fileId: String, token: String? = null): String {
         val base = "${normalizeBaseUrl(baseUrl)}/api/files/$fileId"
         return if (token.isNullOrBlank()) base else "$base?token=${URLEncoder.encode(token, "UTF-8")}"

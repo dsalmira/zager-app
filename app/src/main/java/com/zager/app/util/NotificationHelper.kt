@@ -284,12 +284,18 @@ object NotificationHelper {
         return channelId
     }
 
+    fun dmNotifTag(friendId: String): String = "zager_dm_$friendId"
+    fun groupNotifTag(groupId: String): String = "zager_grp_$groupId"
+    fun activityNotifTag(friendId: String): String = "zager_act_${friendId.ifBlank { "sys" }}"
+
     fun clearMessageNotifications(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         runCatching {
             manager.activeNotifications
-                .filter { it.id in MSG_NOTIF_ID_MIN..MSG_NOTIF_ID_MAX }
-                .forEach { manager.cancel(it.id) }
+                .filter { it.id in MSG_NOTIF_ID_MIN..MSG_NOTIF_ID_MAX || it.tag?.startsWith("zager_") == true }
+                .forEach {
+                    if (it.tag != null) manager.cancel(it.tag, it.id) else manager.cancel(it.id)
+                }
         }
     }
 
@@ -401,7 +407,10 @@ object NotificationHelper {
             }
         }
 
+        val fcmTag = if (isGroup) groupNotifTag(groupId!!) else dmNotifTag(friendId)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         runCatching {
+            manager.cancel(fcmTag, 0)
             NotificationManagerCompat.from(context).notify(notifId, builder.build())
         }
     }
@@ -450,7 +459,9 @@ object NotificationHelper {
             .setContentIntent(pi)
             .build()
 
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         runCatching {
+            manager.cancel(activityNotifTag(friendId), 0)
             NotificationManagerCompat.from(context).notify(notifId, notification)
         }
     }

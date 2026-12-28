@@ -13,6 +13,7 @@ class ZagerFirebaseMessagingService : FirebaseMessagingService() {
     override fun onNewToken(token: String) {
         val prefs = ZagerPreferences(applicationContext)
         prefs.savePushToken(token)
+        if (!prefs.settings.value.notificationsEnabled) return
         val authToken = prefs.getAuthToken() ?: return
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             ZagerApp.api.registerPushToken(ZagerPreferences.DEFAULT_SERVER_URL, authToken, token)
@@ -55,9 +56,21 @@ class ZagerFirebaseMessagingService : FirebaseMessagingService() {
                 }
             }
 
+            "test" -> {
+                val title = data["title"] ?: "Zager • Kiểm tra thông báo"
+                val body = data["body"] ?: "Thông báo đẩy hoạt động bình thường!"
+                NotificationHelper.showActivityNotification(
+                    context = applicationContext,
+                    title = title,
+                    body = body,
+                    friendId = "test",
+                    dedupKey = "test:${data["testId"] ?: System.currentTimeMillis()}"
+                )
+            }
+
             "activity" -> {
                 if (!prefs.settings.value.notificationsEnabled) return
-                if (ZagerApp.isAppInForeground || ZagerApp.api.wsConnected.value) return
+                if (ZagerApp.isAppInForeground) return
                 val friendId = data["friendId"].orEmpty()
                 if (friendId.isNotBlank() && prefs.isChatMuted(friendId)) return
                 val title = data["title"] ?: "Hoạt động Zager"

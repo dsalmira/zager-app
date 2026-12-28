@@ -64,7 +64,14 @@ self.addEventListener('push', (event) => {
       kind: payload.kind || 'message'
     }
   };
-  event.waitUntil(self.registration.showNotification(title, options));
+  event.waitUntil((async () => {
+    if (!payload.forceShow) {
+      const winClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      const hasFocused = winClients.some((c) => c.url && c.url.startsWith(self.location.origin) && c.focused === true);
+      if (hasFocused) return;
+    }
+    await self.registration.showNotification(title, options);
+  })());
 });
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
@@ -846,6 +853,8 @@ export class ZagerHub extends DurableObject {
       : null;
     this.vapidConfigCache = null;
     this.webPushUserEmpty = new Set();
+    this.fcmTokenCache = new Map();
+    this.lastPushDiag = new Map();
     this.loginAttempts = new Map();
     this.rateBuckets = new Map();
     this.r2Migrating = new Set();
@@ -948,8 +957,11 @@ export class ZagerHub extends DurableObject {
     if (pathname.startsWith("/api/music/") || pathname === "/api/link-preview") {
       return { bucket: "ext_fetch", max: 45, windowMs: 60_000 };
     }
-    if (pathname === "/api/push/web/subscribe" || pathname === "/api/push/web/unsubscribe" || pathname === "/api/push/register") {
+    if (pathname === "/api/push/web/subscribe" || pathname === "/api/push/web/unsubscribe" || pathname === "/api/push/register" || pathname === "/api/push/unregister") {
       return { bucket: "push_reg", max: 30, windowMs: 60_000 };
+    }
+    if (pathname === "/api/push/test") {
+      return { bucket: "push_test", max: 10, windowMs: 60_000 };
     }
     if (pathname.startsWith("/api/")) return { bucket: "api_default", max: 240, windowMs: 60_000 };
     return null;
@@ -1524,50 +1536,122 @@ export class ZagerHub extends DurableObject {
     }
   }
 
+  getUserFcmTokens(userId) {
+    if (!userId) return [];
+    const cached = this.fcmTokenCache.get(userId);
+    if (cached) return cached;
+    let tokens = [];
+    try {
+      tokens = this.sql.exec("SELECT token FROM push_tokens WHERE user_id = ?", userId).toArray().map((r) => r.token);
+    } catch {
+      return [];
+    }
+    if (this.fcmTokenCache.size > 2000) this.fcmTokenCache.clear();
+    this.fcmTokenCache.set(userId, tokens);
+    return tokens;
+  }
+
+  invalidateFcmTokens(userId) {
+    if (!userId) this.fcmTokenCache.clear();
+    else this.fcmTokenCache.delete(userId);
+  }
+
+  recordPushDiag(userId, diag) {
+    if (!userId) return;
+    if (this.lastPushDiag.size > 1000) this.lastPushDiag.clear();
+    this.lastPushDiag.set(userId, { at: Date.now(), ...diag });
+  }
+
   async sendWebPushToUser(userId, payloadObj, ttlSeconds = 86400) {
-    if (!userId || this.webPushUserEmpty.has(userId)) return;
+    if (!userId || this.webPushUserEmpty.has(userId)) {
+      return { okCount: 0, failCount: 0, subCount: 0, lastError: null };
+    }
     let subs;
     try {
       subs = this.sql.exec(
         "SELECT endpoint, p256dh, auth FROM web_push_subscriptions WHERE user_id = ?",
         userId
       ).toArray();
-    } catch {
-      return;
+    } catch (e) {
+      return { okCount: 0, failCount: 1, subCount: 0, lastError: String(e?.message || e) };
     }
     if (!subs.length) {
       if (this.webPushUserEmpty.size > 4000) this.webPushUserEmpty.clear();
       this.webPushUserEmpty.add(userId);
-      return;
+      return { okCount: 0, failCount: 0, subCount: 0, lastError: null };
     }
     const vapid = await this.getVapidConfig();
-    if (!vapid) return;
+    if (!vapid) {
+      return { okCount: 0, failCount: subs.length, subCount: subs.length, lastError: "VAPID config unavailable" };
+    }
+    let okCount = 0;
+    let failCount = 0;
+    let lastError = null;
     for (const sub of subs) {
       try {
         const res = await sendWebPushMessage(sub, payloadObj, vapid, ttlSeconds);
-        if (res.gone) {
+        if (res?.gone) {
           this.sql.exec("DELETE FROM web_push_subscriptions WHERE endpoint = ?", sub.endpoint);
+          failCount += 1;
+          lastError = `HTTP ${res.status || 410} (gone)`;
+        } else if (res?.ok === false || (typeof res?.status === "number" && res.status >= 400)) {
+          failCount += 1;
+          lastError = res?.error || `HTTP ${res.status}`;
+        } else {
+          okCount += 1;
         }
-      } catch { /* ignore individual endpoint error */ }
+      } catch (e) {
+        failCount += 1;
+        lastError = String(e?.message || e);
+      }
     }
+    return { okCount, failCount, subCount: subs.length, lastError };
   }
 
   async sendPushToUser(userId, friendId, title, body, avatarFileId = null, extraData = null) {
-    const isCallOrCancel = extraData?.kind === "call_invite" || extraData?.kind === "call_end";
+    const kind = String(extraData?.kind || "message");
+    const isCallOrCancel = kind === "call_invite" || kind === "call_end";
+    const isTest = kind === "test";
     const groupId = extraData?.groupId ? String(extraData.groupId) : null;
-    if (!isCallOrCancel && groupId) {
-      const gPref = this.sql.exec("SELECT muted,hide_preview FROM group_preferences WHERE user_id = ? AND group_id = ?", userId, groupId).toArray()[0];
-      if (gPref?.muted) return;
-      if (gPref?.hide_preview && (!extraData || extraData.kind === "message")) body = "Bạn có tin nhắn nhóm mới";
-    } else if (!isCallOrCancel && friendId) {
-      const preferences = this.sql.exec("SELECT muted,hide_preview FROM chat_preferences WHERE user_id = ? AND friend_id = ?", userId, friendId).toArray()[0];
-      if (preferences?.muted) return;
-      if (preferences?.hide_preview && (!extraData || extraData.kind === "message")) body = "Bạn có tin nhắn mới";
+    const diag = {
+      fcmOk: 0,
+      fcmFail: 0,
+      fcmError: null,
+      fcmTokens: 0,
+      webOk: 0,
+      webFail: 0,
+      webError: null,
+      webSubs: 0,
+      skipped: null
+    };
+
+    if (!isCallOrCancel && !isTest && groupId) {
+      const gPref = this.sql.exec("SELECT muted,hide_preview,locked FROM group_preferences WHERE user_id = ? AND group_id = ?", userId, groupId).toArray()[0];
+      if (gPref?.muted) {
+        diag.skipped = "muted";
+        return diag;
+      }
+      if (gPref?.locked) {
+        body = "🔒 Tin nhắn nhóm đã khóa";
+      } else if (gPref?.hide_preview && (!extraData || kind === "message")) {
+        body = "Bạn có tin nhắn nhóm mới";
+      }
+    } else if (!isCallOrCancel && !isTest && friendId) {
+      const preferences = this.sql.exec("SELECT muted,hide_preview,locked FROM chat_preferences WHERE user_id = ? AND friend_id = ?", userId, friendId).toArray()[0];
+      if (preferences?.muted) {
+        diag.skipped = "muted";
+        return diag;
+      }
+      if (preferences?.locked) {
+        body = "🔒 Tin nhắn đã khóa";
+      } else if (preferences?.hide_preview && (!extraData || kind === "message")) {
+        body = "Bạn có tin nhắn mới";
+      }
     }
     const ttlSeconds = isCallOrCancel ? 60 : 86400;
 
     // 1. Web Push (VAPID) — runs even if FCM is not configured
-    if (extraData?.kind !== "call_end") {
+    if (kind !== "call_end") {
       const pushUrl = groupId
         ? `/?group=${encodeURIComponent(groupId)}`
         : (friendId ? `/?chat=${encodeURIComponent(friendId)}` : "/");
@@ -1576,52 +1660,146 @@ export class ZagerHub extends DurableObject {
         body: String(body || "Bạn có tin nhắn mới").slice(0, 320),
         friendId: friendId ? String(friendId) : null,
         groupId,
-        kind: String(extraData?.kind || "message"),
-        tag: extraData?.messageId ? `zager_${extraData.messageId}` : (groupId ? `zager_g_${groupId}` : `zager_d_${friendId || "sys"}`),
+        kind,
+        forceShow: Boolean(extraData?.forceShow),
+        tag: extraData?.messageId ? `zager_${extraData.messageId}` : (groupId ? `zager_g_${groupId}` : `zager_d_${friendId || (isTest ? "test" : "sys")}`),
         url: pushUrl
       };
-      await this.sendWebPushToUser(userId, webPayload, ttlSeconds).catch(() => {});
+      const wRes = await this.sendWebPushToUser(userId, webPayload, ttlSeconds).catch((e) => ({
+        okCount: 0, failCount: 1, subCount: 0, lastError: String(e?.message || e)
+      }));
+      diag.webOk = wRes.okCount || 0;
+      diag.webFail = wRes.failCount || 0;
+      diag.webSubs = wRes.subCount || 0;
+      diag.webError = wRes.lastError || null;
     }
 
     // 2. Android FCM Push
-    if (!this.fcmServiceAccount) return;
+    if (!this.fcmServiceAccount) {
+      diag.fcmError = "FCM_SERVICE_ACCOUNT_JSON chưa cấu hình";
+      this.recordPushDiag(userId, diag);
+      return diag;
+    }
+    const tokens = this.getUserFcmTokens(userId);
+    diag.fcmTokens = tokens.length;
+    if (!tokens.length) {
+      this.recordPushDiag(userId, diag);
+      return diag;
+    }
     let resolvedAvatarId = avatarFileId || null;
     if (!resolvedAvatarId && friendId) {
       const senderRow = this.sql.exec("SELECT avatar_file_id FROM users WHERE id = ?", friendId).toArray()[0];
       resolvedAvatarId = senderRow?.avatar_file_id || null;
     }
-    const account = JSON.parse(this.fcmServiceAccount);
-    const tokens = this.sql.exec("SELECT token FROM push_tokens WHERE user_id = ?", userId).toArray();
-    if (!tokens.length) return;
-    const accessToken = await this.getFcmAccessToken();
-    if (!accessToken) return;
+    let account;
+    let accessToken;
+    try {
+      account = JSON.parse(this.fcmServiceAccount);
+      accessToken = await this.getFcmAccessToken();
+    } catch (e) {
+      const errMsg = String(e?.message || e);
+      console.error("FCM auth error:", errMsg);
+      diag.fcmFail = tokens.length;
+      diag.fcmError = errMsg.slice(0, 200);
+      this.recordPushDiag(userId, diag);
+      return diag;
+    }
+    if (!accessToken) {
+      diag.fcmFail = tokens.length;
+      diag.fcmError = "Không lấy được FCM access token";
+      this.recordPushDiag(userId, diag);
+      return diag;
+    }
     const dataPayload = {
       friendId: String(friendId || ""),
-      title: String(title || "").slice(0, 100),
-      body: String(body || "").slice(0, 1000),
+      title: String(title || "Zager").slice(0, 100),
+      body: String(body || "Bạn có thông báo mới").slice(0, 1000),
       avatarFileId: resolvedAvatarId ? String(resolvedAvatarId) : "",
-      kind: String(extraData?.kind || "message")
+      kind
     };
     if (extraData && typeof extraData === "object") {
       for (const [k, v] of Object.entries(extraData)) {
         if (v !== undefined && v !== null && k !== "kind") dataPayload[k] = String(v);
       }
     }
+    const notifTag = isTest
+      ? "zager_test"
+      : (groupId
+        ? `zager_grp_${groupId}`
+        : (kind === "activity"
+          ? `zager_act_${friendId || "sys"}`
+          : `zager_dm_${friendId || "general"}`));
     const ttl = `${ttlSeconds}s`;
-    for (const row of tokens) {
-      const response = await fetch(`https://fcm.googleapis.com/v1/projects/${account.project_id}/messages:send`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ message: {
-          token: row.token,
+    let deletedAny = false;
+    for (const rowToken of tokens) {
+      const msgBody = isCallOrCancel
+        ? {
+          token: rowToken,
           android: { priority: "high", ttl },
           data: dataPayload
-        } })
-      });
-      if (response.status === 404 || response.status === 410) {
-        this.sql.exec("DELETE FROM push_tokens WHERE token = ?", row.token);
+        }
+        : {
+          token: rowToken,
+          notification: {
+            title: dataPayload.title || "Zager",
+            body: dataPayload.body || "Bạn có thông báo mới"
+          },
+          android: {
+            priority: "high",
+            ttl,
+            notification: {
+              channel_id: (kind === "activity" || isTest) ? "zager_activity_v1" : "zager_messages_v2",
+              tag: notifTag,
+              sound: "default",
+              default_vibrate_timings: true,
+              icon: "ic_zager_notification"
+            }
+          },
+          data: dataPayload
+        };
+      try {
+        const response = await fetch(`https://fcm.googleapis.com/v1/projects/${account.project_id}/messages:send`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ message: msgBody })
+        });
+        if (response.ok) {
+          diag.fcmOk += 1;
+        } else {
+          const rawErr = await response.text().catch(() => "");
+          let errCode = "";
+          let errMsg = rawErr.slice(0, 180);
+          try {
+            const parsed = JSON.parse(rawErr);
+            errMsg = parsed?.error?.message || errMsg;
+            const details = parsed?.error?.details || [];
+            const fcmDetail = details.find((d) => d?.errorCode);
+            errCode = fcmDetail?.errorCode || parsed?.error?.status || "";
+          } catch {}
+          const errDetail = `HTTP ${response.status}${errCode ? ` ${errCode}` : ""}: ${errMsg}`.slice(0, 220);
+          console.error("FCM push error:", errDetail);
+          diag.fcmFail += 1;
+          diag.fcmError = errDetail;
+          const shouldDelete =
+            response.status === 404 ||
+            response.status === 410 ||
+            (response.status === 400 && (errCode === "UNREGISTERED" || errCode === "INVALID_ARGUMENT" || /registration token/i.test(errMsg))) ||
+            (response.status === 403 && errCode === "SENDER_ID_MISMATCH");
+          if (shouldDelete) {
+            this.sql.exec("DELETE FROM push_tokens WHERE token = ?", rowToken);
+            deletedAny = true;
+          }
+        }
+      } catch (e) {
+        const errMsg = String(e?.message || e).slice(0, 200);
+        console.error("FCM fetch error:", errMsg);
+        diag.fcmFail += 1;
+        diag.fcmError = errMsg;
       }
     }
+    if (deletedAny) this.invalidateFcmTokens(userId);
+    this.recordPushDiag(userId, diag);
+    return diag;
   }
 
   initSchema() {
@@ -1629,7 +1807,7 @@ export class ZagerHub extends DurableObject {
     try {
       const sv = this.sql.exec("SELECT value FROM server_config WHERE key = 'schema_version'").toArray()[0]?.value;
       ver = Number(sv || 0) || 0;
-      if (ver >= 15) {
+      if (ver >= 16) {
         this.schemaReady = true;
         return;
       }
@@ -2108,7 +2286,19 @@ export class ZagerHub extends DurableObject {
         );
       `);
     }
-    this.sql.exec("INSERT OR REPLACE INTO server_config (key, value, updated_at) VALUES ('schema_version', '15', ?)", Date.now());
+    if (ver < 16) {
+      for (const alterSql of [
+        "ALTER TABLE chat_preferences ADD COLUMN locked INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE group_preferences ADD COLUMN locked INTEGER NOT NULL DEFAULT 0"
+      ]) {
+        try {
+          this.sql.exec(alterSql);
+        } catch (e) {
+          if (!/duplicate column|already exists/i.test(String(e?.message || e))) throw e;
+        }
+      }
+    }
+    this.sql.exec("INSERT OR REPLACE INTO server_config (key, value, updated_at) VALUES ('schema_version', '16', ?)", Date.now());
     this.serverConfigCache = null;
     this.schemaReady = true;
   }
@@ -3040,6 +3230,10 @@ export class ZagerHub extends DurableObject {
           const reason = String(body.reason || "").trim().slice(0, 200);
           this.sql.exec("UPDATE users SET banned_at = ?, ban_reason = ? WHERE id = ?", now, reason, targetUserId);
           this.sql.exec("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", now, targetUserId);
+          this.sql.exec("DELETE FROM push_tokens WHERE user_id = ?", targetUserId);
+          this.sql.exec("DELETE FROM web_push_subscriptions WHERE user_id = ?", targetUserId);
+          this.invalidateFcmTokens(targetUserId);
+          this.webPushUserEmpty.add(targetUserId);
           this.invalidateUserCache(targetUserId);
           this.invalidateSessionCache(null, targetUserId);
           this.adminOverviewCache = null;
@@ -3058,6 +3252,10 @@ export class ZagerHub extends DurableObject {
         }
         if (action === "force-logout") {
           this.sql.exec("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", now, targetUserId);
+          this.sql.exec("DELETE FROM push_tokens WHERE user_id = ?", targetUserId);
+          this.sql.exec("DELETE FROM web_push_subscriptions WHERE user_id = ?", targetUserId);
+          this.invalidateFcmTokens(targetUserId);
+          this.webPushUserEmpty.add(targetUserId);
           this.invalidateSessionCache(null, targetUserId);
           for (const ws of this.ctx.getWebSockets(targetUserId)) {
             try { ws.close(4001, "Session revoked"); } catch {}
@@ -3299,17 +3497,32 @@ export class ZagerHub extends DurableObject {
             const tokens = this.sql.exec("SELECT token FROM push_tokens").toArray();
             if (accessToken) {
               for (const row of tokens) {
-                await fetch(`https://fcm.googleapis.com/v1/projects/${account.project_id}/messages:send`, {
+                const res = await fetch(`https://fcm.googleapis.com/v1/projects/${account.project_id}/messages:send`, {
                   method: "POST",
                   headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
                   body: JSON.stringify({
                     message: {
                       token: row.token,
-                      android: { priority: "high", ttl: "86400s" },
-                      data: { friendId: "", title: broadcast.title, body: broadcast.message }
+                      notification: { title: broadcast.title, body: broadcast.message },
+                      android: {
+                        priority: "high",
+                        ttl: "86400s",
+                        notification: {
+                          channel_id: "zager_activity_v1",
+                          tag: `zager_bc_${broadcast.id}`,
+                          sound: "default",
+                          default_vibrate_timings: true,
+                          icon: "ic_zager_notification"
+                        }
+                      },
+                      data: { kind: "activity", friendId: "", title: broadcast.title, body: broadcast.message }
                     }
                   })
-                }).catch(() => {});
+                }).catch(() => null);
+                if (res && (res.status === 404 || res.status === 410)) {
+                  this.sql.exec("DELETE FROM push_tokens WHERE token = ?", row.token);
+                  this.fcmTokenCache.clear();
+                }
               }
             }
           } catch { /* ignore push error */ }
@@ -3704,8 +3917,10 @@ export class ZagerHub extends DurableObject {
         for (const pref of body.chatPreferences.slice(0, 500)) {
           const friendId = String(pref.friend_id || "");
           if (!this.areFriends(user.id, friendId)) continue;
-          this.sql.exec(`INSERT OR REPLACE INTO chat_preferences (user_id,friend_id,muted,pinned,unread,nickname,wallpaper,accent_color,notification_sound,hide_preview)
-            VALUES (?,?,?,?,?,?,?,?,?,?)`, user.id, friendId, Number(pref.muted || 0), Number(pref.pinned || 0), Number(pref.unread || 0), pref.nickname || null, pref.wallpaper || null, pref.accent_color ?? null, pref.notification_sound || "default", Number(pref.hide_preview || 0));
+          const existingPref = this.sql.exec("SELECT locked FROM chat_preferences WHERE user_id = ? AND friend_id = ?", user.id, friendId).toArray()[0];
+          const lockedVal = pref.locked == null ? Number(existingPref?.locked || 0) : (pref.locked ? 1 : 0);
+          this.sql.exec(`INSERT OR REPLACE INTO chat_preferences (user_id,friend_id,muted,pinned,unread,nickname,wallpaper,accent_color,notification_sound,hide_preview,locked)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?)`, user.id, friendId, Number(pref.muted || 0), Number(pref.pinned || 0), Number(pref.unread || 0), pref.nickname || null, pref.wallpaper || null, pref.accent_color ?? null, pref.notification_sound || "default", Number(pref.hide_preview || 0), lockedVal);
         }
       }
       return jsonResponse({ ok: true, importedMessages: imported, importedGroupMessages });
@@ -3715,9 +3930,59 @@ export class ZagerHub extends DurableObject {
       const body = await request.json().catch(() => ({}));
       const token = String(body.token || "").trim();
       if (token.length < 20 || token.length > 4096) return jsonResponse({ error: "FCM token không hợp lệ" }, 400);
+      const prevOwners = this.sql.exec("SELECT user_id FROM push_tokens WHERE token = ? AND user_id != ?", token, user.id).toArray();
       this.sql.exec("DELETE FROM push_tokens WHERE token = ? AND user_id != ?", token, user.id);
       this.sql.exec("INSERT OR REPLACE INTO push_tokens (user_id, token, updated_at) VALUES (?, ?, ?)", user.id, token, Date.now());
+      this.invalidateFcmTokens(user.id);
+      for (const po of prevOwners) this.invalidateFcmTokens(po.user_id);
       return jsonResponse({ ok: true });
+    }
+
+    if (pathname === "/api/push/unregister" && request.method === "POST") {
+      const body = await request.json().catch(() => ({}));
+      const token = String(body.token || "").trim();
+      if (token) {
+        this.sql.exec("DELETE FROM push_tokens WHERE token = ? AND user_id = ?", token, user.id);
+        this.invalidateFcmTokens(user.id);
+      }
+      return jsonResponse({ ok: true });
+    }
+
+    if (pathname === "/api/push/status" && request.method === "GET") {
+      const androidTokensCount = this.getUserFcmTokens(user.id).length;
+      let webSubsCount = 0;
+      try {
+        webSubsCount = Number(this.sql.exec("SELECT COUNT(*) AS c FROM web_push_subscriptions WHERE user_id = ?", user.id).toArray()[0]?.c || 0);
+        if (webSubsCount === 0) this.webPushUserEmpty.add(user.id);
+        else this.webPushUserEmpty.delete(user.id);
+      } catch {}
+      return jsonResponse({
+        ok: true,
+        fcmConfigured: Boolean(this.fcmServiceAccount),
+        androidTokensCount,
+        webSubsCount,
+        lastDiag: this.lastPushDiag.get(user.id) || null
+      });
+    }
+
+    if (pathname === "/api/push/test" && request.method === "POST") {
+      const body = await request.json().catch(() => ({}));
+      const delaySec = Math.max(0, Math.min(15, Math.floor(Number(body.delaySec || 0) || 0)));
+      const title = "Zager • Kiểm tra thông báo";
+      const msgBody = delaySec > 0
+        ? `Thông báo thử sau ${delaySec}s đã đến thành công!`
+        : "Kết nối thông báo đẩy hoạt động bình thường!";
+      const extraData = { kind: "test", forceShow: true, testId: crypto.randomUUID() };
+      if (delaySec === 0) {
+        const diag = await this.sendPushToUser(user.id, null, title, msgBody, null, extraData);
+        return jsonResponse({ ok: true, delayed: false, delaySec: 0, diag });
+      }
+      this.ctx.waitUntil(
+        new Promise((resolve) => setTimeout(resolve, delaySec * 1000))
+          .then(() => this.sendPushToUser(user.id, null, title, msgBody, null, extraData))
+          .catch(() => {})
+      );
+      return jsonResponse({ ok: true, delayed: true, delaySec });
     }
 
     if (pathname === "/api/push/web/subscribe" && request.method === "POST") {
@@ -3893,7 +4158,8 @@ export class ZagerHub extends DurableObject {
         muted: Boolean(current.muted), pinned: Boolean(current.pinned), unread: Boolean(current.unread),
         nickname: sharedPeerNick, myNickname: sharedMyNick,
         wallpaper: current.wallpaper || "", accentColor: current.accent_color == null ? null : Number(current.accent_color),
-        notificationSound: normalizeSoundUri(current.notification_sound), hidePreview: Boolean(current.hide_preview)
+        notificationSound: normalizeSoundUri(current.notification_sound), hidePreview: Boolean(current.hide_preview),
+        locked: Boolean(current.locked)
       });
       if (request.method === "POST") {
         const body = await request.json().catch(() => ({}));
@@ -3907,10 +4173,11 @@ export class ZagerHub extends DurableObject {
           wallpaper: body.wallpaper == null ? current.wallpaper || null : String(body.wallpaper).slice(0, 500),
           accentColor: body.accentColor == null ? current.accent_color ?? null : Number(body.accentColor),
           sound: body.notificationSound == null ? normalizeSoundUri(current.notification_sound) : normalizeSoundUri(body.notificationSound),
-          hidePreview: body.hidePreview == null ? Number(current.hide_preview || 0) : (body.hidePreview ? 1 : 0)
+          hidePreview: body.hidePreview == null ? Number(current.hide_preview || 0) : (body.hidePreview ? 1 : 0),
+          locked: body.locked == null ? Number(current.locked || 0) : (body.locked ? 1 : 0)
         };
-        this.sql.exec(`INSERT OR REPLACE INTO chat_preferences (user_id,friend_id,muted,pinned,unread,nickname,wallpaper,accent_color,notification_sound,hide_preview)
-          VALUES (?,?,?,?,?,?,?,?,?,?)`, user.id, friendId, merged.muted, merged.pinned, merged.unread, merged.nickname, merged.wallpaper, merged.accentColor, merged.sound, merged.hidePreview);
+        this.sql.exec(`INSERT OR REPLACE INTO chat_preferences (user_id,friend_id,muted,pinned,unread,nickname,wallpaper,accent_color,notification_sound,hide_preview,locked)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?)`, user.id, friendId, merged.muted, merged.pinned, merged.unread, merged.nickname, merged.wallpaper, merged.accentColor, merged.sound, merged.hidePreview, merged.locked);
 
         const peerUser = this.getUserById(friendId);
         if (body.nickname !== undefined && nextPeerNick !== sharedPeerNick) {
@@ -3937,7 +4204,8 @@ export class ZagerHub extends DurableObject {
         return jsonResponse({
           ok: true, ...merged, nickname: nextPeerNick, myNickname: nextMyNick,
           notificationSound: merged.sound, hidePreview: Boolean(merged.hidePreview),
-          muted: Boolean(merged.muted), pinned: Boolean(merged.pinned), unread: Boolean(merged.unread)
+          muted: Boolean(merged.muted), pinned: Boolean(merged.pinned), unread: Boolean(merged.unread),
+          locked: Boolean(merged.locked)
         });
       }
     }
@@ -4271,12 +4539,13 @@ export class ZagerHub extends DurableObject {
       const wallpaper = body.wallpaper == null ? (cur.wallpaper || null) : String(body.wallpaper).slice(0, 500);
       const accentColor = body.accentColor === undefined ? (cur.accent_color ?? null) : (body.accentColor == null ? null : Number(body.accentColor));
       const hidePreview = body.hidePreview == null ? Number(cur.hide_preview || 0) : (body.hidePreview ? 1 : 0);
+      const locked = body.locked == null ? Number(cur.locked || 0) : (body.locked ? 1 : 0);
       this.sql.exec(
-        `INSERT OR REPLACE INTO group_preferences (user_id,group_id,muted,pinned,wallpaper,accent_color,hide_preview)
-         VALUES (?,?,?,?,?,?,?)`,
-        user.id, groupId, muted, pinned, wallpaper, accentColor, hidePreview
+        `INSERT OR REPLACE INTO group_preferences (user_id,group_id,muted,pinned,wallpaper,accent_color,hide_preview,locked)
+         VALUES (?,?,?,?,?,?,?,?)`,
+        user.id, groupId, muted, pinned, wallpaper, accentColor, hidePreview, locked
       );
-      return jsonResponse({ ok: true, muted: Boolean(muted), pinned: Boolean(pinned), wallpaper: wallpaper || "", accentColor });
+      return jsonResponse({ ok: true, muted: Boolean(muted), pinned: Boolean(pinned), wallpaper: wallpaper || "", accentColor, locked: Boolean(locked) });
     }
 
     const groupLeaveRoute = pathname.match(/^\/api\/groups\/([^/]+)\/leave$/);
@@ -4459,17 +4728,15 @@ export class ZagerHub extends DurableObject {
         for (const recipient of recipients) {
           if (recipient.user_id === user.id) continue;
           this.sendToUser(recipient.user_id, { event: "group_message", message, senderName: user.display_name });
-          if (!this.isUserOnline(recipient.user_id)) {
-            const preview = message.type === "TEXT" ? message.content : `[${message.type}] ${message.fileName || ""}`;
-            await this.sendPushToUser(
-              recipient.user_id,
-              null,
-              pushTitle,
-              preview || "Tin nhắn nhóm mới",
-              user.avatar_file_id || null,
-              { kind: "message", groupId, messageId: `g_${message.id}` }
-            ).catch(() => {});
-          }
+          const preview = message.type === "TEXT" ? message.content : `[${message.type}] ${message.fileName || ""}`;
+          await this.sendPushToUser(
+            recipient.user_id,
+            null,
+            pushTitle,
+            preview || "Tin nhắn nhóm mới",
+            user.avatar_file_id || null,
+            { kind: "message", groupId, messageId: `g_${message.id}` }
+          ).catch(() => {});
         }
         return jsonResponse({ message }, 201);
       }
@@ -4672,16 +4939,14 @@ export class ZagerHub extends DurableObject {
         senderName: user.display_name,
         senderAvatarFileId: user.avatar_file_id || null
       });
-      if (!this.isUserOnline(target.id)) {
-        await this.sendPushToUser(
-          target.id,
-          user.id,
-          user.display_name,
-          msg.type === "TEXT" ? msg.content : "Bạn có tin nhắn mới",
-          user.avatar_file_id || null,
-          { kind: "message", messageId: msg.id }
-        ).catch(() => {});
-      }
+      await this.sendPushToUser(
+        target.id,
+        user.id,
+        user.display_name,
+        msg.type === "TEXT" ? msg.content : "Bạn có tin nhắn mới",
+        user.avatar_file_id || null,
+        { kind: "message", messageId: msg.id }
+      ).catch(() => {});
       this.sendToUser(user.id, {
         event: "new_message",
         message: msg,
@@ -4774,7 +5039,9 @@ export class ZagerHub extends DurableObject {
     }
 
     // --- v6.0.0 Authenticated Routes ---
-    this.dispatchDueScheduledMessages();
+    if (this.nextScheduledAt === null || Date.now() >= this.nextScheduledAt) {
+      this.ctx.waitUntil(this.dispatchDueScheduledMessages().catch(() => {}));
+    }
 
     // Link Preview (OG metadata, SSRF-safe, cached)
     if (pathname === "/api/link-preview" && request.method === "GET") {
@@ -5229,6 +5496,14 @@ export class ZagerHub extends DurableObject {
           this.sql.exec("INSERT OR IGNORE INTO message_meta (message_id,status) VALUES (?,'SENT')", msg.id);
           this.sendToUser(tid, { event: "new_message", message: msg, senderName: user.display_name, senderAvatarFileId: user.avatar_file_id || null });
           this.sendToUser(user.id, { event: "new_message", message: msg, senderName: user.display_name, senderAvatarFileId: user.avatar_file_id || null });
+          await this.sendPushToUser(
+            tid,
+            user.id,
+            user.display_name,
+            msg.type === "TEXT" ? msg.content : "Bạn có tin nhắn chuyển tiếp mới",
+            user.avatar_file_id || null,
+            { kind: "message", messageId: msg.id }
+          ).catch(() => {});
           forwardedCount++;
         } else {
           const isMem = this.sql.exec("SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?", tid, user.id).toArray().length > 0;
@@ -5244,6 +5519,21 @@ export class ZagerHub extends DurableObject {
             gmsg.id, tid, user.id, type, content, fileId, fileName, fileSizeBytes, mimeType, now, null
           );
           this.broadcastToGroup(tid, { event: "group_message", message: gmsg, senderName: user.display_name });
+          const gRow = this.sql.exec("SELECT name FROM groups WHERE id = ?", tid).toArray()[0];
+          const gTitle = gRow?.name ? `${user.display_name} • ${gRow.name}` : `${user.display_name} (Nhóm)`;
+          const gPreview = type === "TEXT" ? content : `[${type}] ${fileName || ""}`;
+          const gMembers = this.sql.exec("SELECT user_id FROM group_members WHERE group_id = ?", tid).toArray();
+          for (const gm of gMembers) {
+            if (gm.user_id === user.id) continue;
+            await this.sendPushToUser(
+              gm.user_id,
+              null,
+              gTitle,
+              gPreview || "Tin nhắn nhóm mới",
+              user.avatar_file_id || null,
+              { kind: "message", groupId: tid, messageId: `g_${gmsg.id}` }
+            ).catch(() => {});
+          }
           forwardedCount++;
         }
       }
@@ -5680,7 +5970,7 @@ export class ZagerHub extends DurableObject {
     }
   }
 
-  dispatchDueScheduledMessages() {
+  async dispatchDueScheduledMessages() {
     const now = Date.now();
     if (this.nextScheduledAt === null) {
       const next = this.sql.exec("SELECT MIN(send_at) AS next_at FROM scheduled_messages WHERE status = 'PENDING'").toArray()[0];
@@ -5712,6 +6002,14 @@ export class ZagerHub extends DurableObject {
         this.sql.exec("INSERT OR IGNORE INTO message_meta (message_id,status) VALUES (?,'SENT')", msg.id);
         this.sendToUser(s.target_id, { event: "new_message", message: msg, senderName: sender.display_name, senderAvatarFileId: sender.avatar_file_id || null });
         this.sendToUser(s.user_id, { event: "new_message", message: msg, senderName: sender.display_name, senderAvatarFileId: sender.avatar_file_id || null });
+        await this.sendPushToUser(
+          s.target_id,
+          s.user_id,
+          sender.display_name,
+          s.content,
+          sender.avatar_file_id || null,
+          { kind: "message", messageId: msg.id }
+        ).catch(() => {});
       } else {
         const gmsg = {
           id: crypto.randomUUID(), groupId: s.target_id, fromUserId: s.user_id, senderName: sender.display_name,
@@ -5724,6 +6022,20 @@ export class ZagerHub extends DurableObject {
           gmsg.id, s.target_id, s.user_id, "TEXT", s.content, null, null, 0, null, now, null
         );
         this.broadcastToGroup(s.target_id, { event: "group_message", message: gmsg, senderName: sender.display_name });
+        const gRow = this.sql.exec("SELECT name FROM groups WHERE id = ?", s.target_id).toArray()[0];
+        const gTitle = gRow?.name ? `${sender.display_name} • ${gRow.name}` : `${sender.display_name} (Nhóm)`;
+        const gMembers = this.sql.exec("SELECT user_id FROM group_members WHERE group_id = ?", s.target_id).toArray();
+        for (const gm of gMembers) {
+          if (gm.user_id === s.user_id) continue;
+          await this.sendPushToUser(
+            gm.user_id,
+            null,
+            gTitle,
+            s.content || "Tin nhắn nhóm mới",
+            sender.avatar_file_id || null,
+            { kind: "message", groupId: s.target_id, messageId: `g_${gmsg.id}` }
+          ).catch(() => {});
+        }
       }
     }
     const nextAfter = this.sql.exec("SELECT MIN(send_at) AS next_at FROM scheduled_messages WHERE status = 'PENDING'").toArray()[0];
@@ -5732,7 +6044,7 @@ export class ZagerHub extends DurableObject {
 
   async alarm() {
     if (!this.schemaReady) this.initSchema();
-    this.dispatchDueScheduledMessages();
+    await this.dispatchDueScheduledMessages();
     await this.scheduleNextAlarm();
   }
 

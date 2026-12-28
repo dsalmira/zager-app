@@ -14,6 +14,7 @@ data class AppSettings(
     val themeMode: ZagerThemeMode = ZagerThemeMode.DARK_NAVY,
     val accentPreset: AccentPreset = AccentPreset.CYAN,
     val notificationsEnabled: Boolean = true,
+    val keepBackgroundService: Boolean = false,
     val serverUrl: String = ZagerPreferences.DEFAULT_SERVER_URL,
     val chatFontSize: String = "medium"
 )
@@ -32,6 +33,7 @@ class ZagerPreferences(context: Context) {
             themeMode = mode,
             accentPreset = AccentPreset.fromKey(prefs.getString(KEY_ACCENT, AccentPreset.CYAN.key)),
             notificationsEnabled = prefs.getBoolean(KEY_NOTIFICATIONS, true),
+            keepBackgroundService = prefs.getBoolean(KEY_KEEP_BG_SERVICE, false),
             serverUrl = DEFAULT_SERVER_URL,
             chatFontSize = prefs.getString("chat_font_size", "medium") ?: "medium"
         )
@@ -62,6 +64,17 @@ class ZagerPreferences(context: Context) {
     fun setNotificationsEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_NOTIFICATIONS, enabled).apply()
         _settings.value = _settings.value.copy(notificationsEnabled = enabled)
+    }
+
+    fun setKeepBackgroundService(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_KEEP_BG_SERVICE, enabled).apply()
+        _settings.value = _settings.value.copy(keepBackgroundService = enabled)
+    }
+
+    fun hasSyncedLockedChatsV145(): Boolean = prefs.getBoolean(KEY_LOCKED_CHATS_SYNCED_V145, false)
+
+    fun markSyncedLockedChatsV145() {
+        prefs.edit().putBoolean(KEY_LOCKED_CHATS_SYNCED_V145, true).apply()
     }
 
     fun setChatFontSize(size: String) {
@@ -314,6 +327,8 @@ class ZagerPreferences(context: Context) {
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_ACCENT = "accent_key"
         private const val KEY_NOTIFICATIONS = "notifications_enabled"
+        private const val KEY_KEEP_BG_SERVICE = "keep_bg_service"
+        private const val KEY_LOCKED_CHATS_SYNCED_V145 = "locked_chats_synced_v145"
         private const val KEY_AUTH_TOKEN = "auth_token"
         private const val KEY_USER_ID = "user_id"
         private const val KEY_USER_NAME = "user_display_name"

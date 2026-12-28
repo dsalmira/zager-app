@@ -10,8 +10,11 @@ class ZagerBootReceiver : BroadcastReceiver() {
         val action = intent?.action ?: return
         if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             val prefs = ZagerPreferences(context.applicationContext)
-            if (!prefs.getAuthToken().isNullOrBlank() && prefs.settings.value.notificationsEnabled) {
-                ZagerBackgroundService.start(context.applicationContext)
+            if (!prefs.getAuthToken().isNullOrBlank() &&
+                prefs.settings.value.notificationsEnabled &&
+                prefs.settings.value.keepBackgroundService
+            ) {
+                runCatching { ZagerBackgroundService.start(context.applicationContext) }
             }
         }
     }

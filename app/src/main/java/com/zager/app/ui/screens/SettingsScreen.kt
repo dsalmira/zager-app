@@ -44,12 +44,15 @@ import com.zager.app.data.AccentPreset
 import com.zager.app.data.AppSettings
 import com.zager.app.data.BlockedUser
 import com.zager.app.data.DeviceSession
+import com.zager.app.data.PushStatusInfo
+import com.zager.app.data.PushTestResult
 import com.zager.app.data.ServerAppConfig
 import com.zager.app.data.StoredFileItem
 import com.zager.app.data.UserAccount
 import com.zager.app.data.ZagerThemeMode
 import com.zager.app.ui.theme.LocalZagerColors
 import com.zager.app.util.FileUtils
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -67,6 +70,9 @@ fun SettingsScreen(
     onSelectChatFontSize: (String) -> Unit = {},
     onApproveQrLogin: suspend (String) -> Result<Unit> = { Result.failure(Exception("Chưa hỗ trợ")) },
     onToggleNotifications: (Boolean) -> Unit,
+    onToggleKeepBackgroundService: (Boolean) -> Unit = {},
+    onLoadPushStatus: suspend () -> Result<PushStatusInfo> = { Result.failure(Exception("N/A")) },
+    onSendTestPush: suspend (Int) -> Result<PushTestResult> = { Result.failure(Exception("N/A")) },
     searchable: Boolean,
     allowFriendAdd: Boolean,
     onPrivacyChange: (Boolean, Boolean) -> Unit,
@@ -338,7 +344,9 @@ fun SettingsScreen(
                     ZagerSettingChevronRow(
                         emoji = "🔔",
                         title = "Thông báo & Âm thanh",
-                        subtitle = if (settings.notificationsEnabled) "Đang bật chạy nền & Bóng chat" else "Đang tắt",
+                        subtitle = if (settings.notificationsEnabled) {
+                            if (settings.keepBackgroundService) "FCM + Giữ kết nối nền" else "Đang bật (FCM, không cần chạy nền)"
+                        } else "Đang tắt",
                         onClick = { showNotifDialog = true }
                     )
                     ZagerSettingChevronRow(
@@ -408,17 +416,95 @@ fun SettingsScreen(
         }
 
         if (showNotifDialog) {
+            var pushDiagText by remember { mutableStateOf("Đang kiểm tra trạng thái push...") }
+            var pushTesting by remember { mutableStateOf(false) }
+            val notifScope = rememberCoroutineScope()
+            LaunchedEffect(showNotifDialog) {
+                onLoadPushStatus().onSuccess { st ->
+                    val errs = buildList {
+                        if (!st.lastFcmError.isNullOrBlank()) add("FCM: ${st.lastFcmError}")
+                        if (!st.lastWebError.isNullOrBlank()) add("Web: ${st.lastWebError}")
+                    }
+                    pushDiagText = "FCM server: ${if (st.fcmConfigured) "OK" else "Chưa cấu hình"} • Android: ${st.androidTokensCount} • Web: ${st.webSubsCount}" +
+                        if (errs.isNotEmpty()) "\nLỗi gần nhất: ${errs.joinToString(" | ")}" else ""
+                }.onFailure {
+                    pushDiagText = "Không tải được chẩn đoán: ${it.message ?: "lỗi mạng"}"
+                }
+            }
             SoftGlassDialog(
                 onDismissRequest = { showNotifDialog = false },
                 title = { Text("Thông báo & Âm thanh") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
                         SettingSwitchRow(
-                            title = "Thông báo & Bóng chat nền",
-                            subtitle = "Giữ kết nối để hiện thông báo cả khi thoát app",
+                            title = "Thông báo tin nhắn & cuộc gọi",
+                            subtitle = "Nhận qua Google FCM ngay cả khi đã vuốt tắt app",
                             checked = settings.notificationsEnabled,
                             onCheckedChange = onToggleNotifications
                         )
+                        SettingSwitchRow(
+                            title = "Giữ kết nối chạy nền (Tùy chọn)",
+                            subtitle = "Giữ WebSocket liên tục cho Bóng chat & cuộc gọi tức thì (hiện icon trên thanh trạng thái)",
+                            checked = settings.keepBackgroundService,
+                            onCheckedChange = onToggleKeepBackgroundService
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    pushDiagText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedButton(
+                                        enabled = !pushTesting,
+                                        onClick = {
+                                            pushTesting = true
+                                            notifScope.launch {
+                                                onSendTestPush(0).onSuccess { r ->
+                                                    val msg = "FCM ${r.fcmOk}/${r.fcmTokens} • Web ${r.webOk}" +
+                                                        (if (!r.fcmError.isNullOrBlank()) " (${r.fcmError})" else "")
+                                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                                    onLoadPushStatus().onSuccess { st ->
+                                                        val errs = buildList {
+                                                            if (!st.lastFcmError.isNullOrBlank()) add("FCM: ${st.lastFcmError}")
+                                                            if (!st.lastWebError.isNullOrBlank()) add("Web: ${st.lastWebError}")
+                                                        }
+                                                        pushDiagText = "FCM server: ${if (st.fcmConfigured) "OK" else "Chưa cấu hình"} • Android: ${st.androidTokensCount} • Web: ${st.webSubsCount}" +
+                                                            if (errs.isNotEmpty()) "\nLỗi gần nhất: ${errs.joinToString(" | ")}" else ""
+                                                    }
+                                                }.onFailure {
+                                                    Toast.makeText(context, it.message ?: "Không gửi được thử nghiệm", Toast.LENGTH_SHORT).show()
+                                                }
+                                                pushTesting = false
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Kiểm tra ngay") }
+                                    OutlinedButton(
+                                        enabled = !pushTesting,
+                                        onClick = {
+                                            pushTesting = true
+                                            notifScope.launch {
+                                                onSendTestPush(5).onSuccess {
+                                                    Toast.makeText(context, "Đã hẹn sau 5 giây — hãy vuốt tắt Zager khỏi đa nhiệm để test!", Toast.LENGTH_LONG).show()
+                                                }.onFailure {
+                                                    Toast.makeText(context, it.message ?: "Không hẹn được gửi thử", Toast.LENGTH_SHORT).show()
+                                                }
+                                                pushTesting = false
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Gửi thử sau 5s") }
+                                }
+                            }
+                        }
                         OutlinedButton(
                             onClick = {
                                 val perms = buildList {
@@ -455,7 +541,7 @@ fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("Cho phép chạy nền không bị tắt pin") }
                         Text(
-                            "Trên Xiaomi/HyperOS: bật Tự khởi động nền, chọn Không hạn chế pin và khóa Zager trong đa nhiệm.",
+                            "Tin nhắn hoạt động bình thường không cần chạy nền. Riêng cuộc gọi đến tức thì trên Xiaomi/HyperOS/OPPO nên tắt tối ưu pin hoặc bật Giữ kết nối chạy nền.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

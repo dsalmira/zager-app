@@ -526,3 +526,28 @@ data class ActivityLeaderboardResult(
     val players: List<ActivityLeaderboardPlayer>,
     val recent: List<ActivityRecentMatch>
 )
+
+data class PushStatusInfo(
+    val fcmConfigured: Boolean,
+    val androidTokensCount: Int,
+    val webSubsCount: Int,
+    val lastFcmOk: Int = 0,
+    val lastFcmFail: Int = 0,
+    val lastFcmError: String? = null,
+    val lastWebOk: Int = 0,
+    val lastWebFail: Int = 0,
+    val lastWebError: String? = null,
+    val lastDiagAt: Long = 0L
+)
+
+data class PushTestResult(
+    val delayed: Boolean,
+    val delaySec: Int,
+    val fcmOk: Int = 0,
+    val fcmFail: Int = 0,
+    val fcmError: String? = null,
+    val fcmTokens: Int = 0,
+    val webOk: Int = 0,
+    val webFail: Int = 0,
+    val webError: String? = null
+)

@@ -44,7 +44,10 @@ class ZagerBackgroundService : Service() {
         }
 
         val token = ZagerApp.prefs.getAuthToken()
-        if (token.isNullOrBlank()) {
+        if (token.isNullOrBlank() ||
+            !ZagerApp.prefs.settings.value.notificationsEnabled ||
+            !ZagerApp.prefs.settings.value.keepBackgroundService
+        ) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -97,15 +100,20 @@ class ZagerBackgroundService : Service() {
                         val viewingSameChat = ZagerApp.isAppInForeground &&
                             ZagerApp.activeChatFriendId == msg.fromUserId
                         if (!viewingSameChat) {
-                            val preview = if (ZagerApp.prefs.shouldHideChatPreview(friendId)) "Bạn có tin nhắn mới" else when (msg.type) {
-                                MessageType.TEXT -> msg.content
-                                MessageType.IMAGE -> "[Hình ảnh] ${msg.fileName ?: ""}"
-                                MessageType.VIDEO -> "[Video] ${msg.fileName ?: ""}"
-                                MessageType.AUDIO -> "[Tin thoại]"
-                                MessageType.FILE -> "[Tệp] ${msg.fileName ?: ""}"
-                                MessageType.CALL -> msg.content
-                                MessageType.SYSTEM -> msg.content
-                                MessageType.GAME_RESULT -> "🎮 ${com.zager.app.data.parseGameResultCard(msg.content).summary}"
+                            val isLocked = ZagerApp.prefs.isChatLocked("dm:$friendId")
+                            val preview = when {
+                                isLocked -> "🔒 Tin nhắn đã khóa"
+                                ZagerApp.prefs.shouldHideChatPreview(friendId) -> "Bạn có tin nhắn mới"
+                                else -> when (msg.type) {
+                                    MessageType.TEXT -> msg.content
+                                    MessageType.IMAGE -> "[Hình ảnh] ${msg.fileName ?: ""}"
+                                    MessageType.VIDEO -> "[Video] ${msg.fileName ?: ""}"
+                                    MessageType.AUDIO -> "[Tin thoại]"
+                                    MessageType.FILE -> "[Tệp] ${msg.fileName ?: ""}"
+                                    MessageType.CALL -> msg.content
+                                    MessageType.SYSTEM -> msg.content
+                                    MessageType.GAME_RESULT -> "🎮 ${com.zager.app.data.parseGameResultCard(msg.content).summary}"
+                                }
                             }
                             NotificationHelper.showMessageNotification(
                                 context = applicationContext,
@@ -114,7 +122,8 @@ class ZagerBackgroundService : Service() {
                                 friendId = friendId,
                                 timestamp = msg.timestamp,
                                 avatarFileId = event.senderAvatarFileId,
-                                messageId = msg.id
+                                messageId = msg.id,
+                                hideReply = isLocked
                             )
                         }
                     }
@@ -125,7 +134,8 @@ class ZagerBackgroundService : Service() {
                         val viewingSameGroup = ZagerApp.isAppInForeground &&
                             ZagerApp.activeGroupId == gm.groupId
                         if (!viewingSameGroup) {
-                            val preview = when (gm.type) {
+                            val isLocked = ZagerApp.prefs.isChatLocked("group:${gm.groupId}")
+                            val preview = if (isLocked) "🔒 Tin nhắn nhóm đã khóa" else when (gm.type) {
                                 MessageType.TEXT -> gm.content
                                 MessageType.IMAGE -> "[Hình ảnh] ${gm.fileName ?: ""}"
                                 MessageType.VIDEO -> "[Video] ${gm.fileName ?: ""}"
@@ -141,7 +151,8 @@ class ZagerBackgroundService : Service() {
                                 friendId = "group_${gm.groupId}",
                                 timestamp = gm.timestamp,
                                 messageId = "g_${gm.id}",
-                                groupId = gm.groupId
+                                groupId = gm.groupId,
+                                hideReply = isLocked
                             )
                         }
                     }
@@ -219,10 +230,11 @@ class ZagerBackgroundService : Service() {
                             } else if (friend.lastMessageTime > previous) {
                                 val muted = friend.muted || ZagerApp.prefs.isChatMuted(friend.id)
                                 if (isNewIncomingMessage && mayNotify && !muted) {
-                                    val preview = if (ZagerApp.prefs.shouldHideChatPreview(friend.id)) {
-                                        "Bạn có tin nhắn mới"
-                                    } else {
-                                        friend.lastMessage
+                                    val isLocked = ZagerApp.prefs.isChatLocked("dm:${friend.id}")
+                                    val preview = when {
+                                        isLocked -> "🔒 Tin nhắn đã khóa"
+                                        ZagerApp.prefs.shouldHideChatPreview(friend.id) -> "Bạn có tin nhắn mới"
+                                        else -> friend.lastMessage
                                     }
                                     NotificationHelper.showMessageNotification(
                                         context = applicationContext,
@@ -231,7 +243,8 @@ class ZagerBackgroundService : Service() {
                                         friendId = friend.id,
                                         avatarColor = friend.avatarColor,
                                         timestamp = friend.lastMessageTime,
-                                        avatarFileId = friend.avatarFileId
+                                        avatarFileId = friend.avatarFileId,
+                                        hideReply = isLocked
                                     )
                                 }
                                 ZagerApp.prefs.saveLastNotificationMessageTime(userId, friend.id, friend.lastMessageTime)
