@@ -1536,6 +1536,21 @@ export class ZagerHub extends DurableObject {
     }
   }
 
+  parseFcmServiceAccount() {
+    if (!this.fcmServiceAccount) {
+      return { ok: false, error: "Chưa cấu hình FCM_SERVICE_ACCOUNT_JSON" };
+    }
+    try {
+      const account = JSON.parse(this.fcmServiceAccount);
+      if (!account || typeof account !== "object" || !account.project_id || !account.client_email || !account.private_key) {
+        return { ok: false, error: "FCM_SERVICE_ACCOUNT_JSON thiếu trường project_id/client_email/private_key" };
+      }
+      return { ok: true, account };
+    } catch {
+      return { ok: false, error: "FCM_SERVICE_ACCOUNT_JSON không phải JSON Service Account hợp lệ từ Firebase" };
+    }
+  }
+
   getUserFcmTokens(userId) {
     if (!userId) return [];
     const cached = this.fcmTokenCache.get(userId);
@@ -1675,8 +1690,9 @@ export class ZagerHub extends DurableObject {
     }
 
     // 2. Android FCM Push
-    if (!this.fcmServiceAccount) {
-      diag.fcmError = "FCM_SERVICE_ACCOUNT_JSON chưa cấu hình";
+    const fcmCheck = this.parseFcmServiceAccount();
+    if (!fcmCheck.ok) {
+      diag.fcmError = fcmCheck.error;
       this.recordPushDiag(userId, diag);
       return diag;
     }
@@ -1691,10 +1707,9 @@ export class ZagerHub extends DurableObject {
       const senderRow = this.sql.exec("SELECT avatar_file_id FROM users WHERE id = ?", friendId).toArray()[0];
       resolvedAvatarId = senderRow?.avatar_file_id || null;
     }
-    let account;
+    const account = fcmCheck.account;
     let accessToken;
     try {
-      account = JSON.parse(this.fcmServiceAccount);
       accessToken = await this.getFcmAccessToken();
     } catch (e) {
       const errMsg = String(e?.message || e);
@@ -3933,6 +3948,10 @@ export class ZagerHub extends DurableObject {
       const prevOwners = this.sql.exec("SELECT user_id FROM push_tokens WHERE token = ? AND user_id != ?", token, user.id).toArray();
       this.sql.exec("DELETE FROM push_tokens WHERE token = ? AND user_id != ?", token, user.id);
       this.sql.exec("INSERT OR REPLACE INTO push_tokens (user_id, token, updated_at) VALUES (?, ?, ?)", user.id, token, Date.now());
+      this.sql.exec(
+        "DELETE FROM push_tokens WHERE user_id = ? AND token NOT IN (SELECT token FROM push_tokens WHERE user_id = ? ORDER BY updated_at DESC LIMIT 5)",
+        user.id, user.id
+      );
       this.invalidateFcmTokens(user.id);
       for (const po of prevOwners) this.invalidateFcmTokens(po.user_id);
       return jsonResponse({ ok: true });
@@ -3949,6 +3968,7 @@ export class ZagerHub extends DurableObject {
     }
 
     if (pathname === "/api/push/status" && request.method === "GET") {
+      const fcmCheck = this.parseFcmServiceAccount();
       const androidTokensCount = this.getUserFcmTokens(user.id).length;
       let webSubsCount = 0;
       try {
@@ -3958,7 +3978,8 @@ export class ZagerHub extends DurableObject {
       } catch {}
       return jsonResponse({
         ok: true,
-        fcmConfigured: Boolean(this.fcmServiceAccount),
+        fcmConfigured: fcmCheck.ok,
+        fcmConfigError: fcmCheck.ok ? null : fcmCheck.error,
         androidTokensCount,
         webSubsCount,
         lastDiag: this.lastPushDiag.get(user.id) || null

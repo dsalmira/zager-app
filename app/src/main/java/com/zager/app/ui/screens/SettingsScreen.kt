@@ -425,7 +425,7 @@ fun SettingsScreen(
                         if (!st.lastFcmError.isNullOrBlank()) add("FCM: ${st.lastFcmError}")
                         if (!st.lastWebError.isNullOrBlank()) add("Web: ${st.lastWebError}")
                     }
-                    pushDiagText = "FCM server: ${if (st.fcmConfigured) "OK" else "Chưa cấu hình"} • Android: ${st.androidTokensCount} • Web: ${st.webSubsCount}" +
+                    pushDiagText = "FCM server: ${if (st.fcmConfigured) "OK" else (st.fcmConfigError ?: "Chưa cấu hình")} • Android: ${st.androidTokensCount} • Web: ${st.webSubsCount}" +
                         if (errs.isNotEmpty()) "\nLỗi gần nhất: ${errs.joinToString(" | ")}" else ""
                 }.onFailure {
                     pushDiagText = "Không tải được chẩn đoán: ${it.message ?: "lỗi mạng"}"
@@ -474,7 +474,7 @@ fun SettingsScreen(
                                                             if (!st.lastFcmError.isNullOrBlank()) add("FCM: ${st.lastFcmError}")
                                                             if (!st.lastWebError.isNullOrBlank()) add("Web: ${st.lastWebError}")
                                                         }
-                                                        pushDiagText = "FCM server: ${if (st.fcmConfigured) "OK" else "Chưa cấu hình"} • Android: ${st.androidTokensCount} • Web: ${st.webSubsCount}" +
+                                                        pushDiagText = "FCM server: ${if (st.fcmConfigured) "OK" else (st.fcmConfigError ?: "Chưa cấu hình")} • Android: ${st.androidTokensCount} • Web: ${st.webSubsCount}" +
                                                             if (errs.isNotEmpty()) "\nLỗi gần nhất: ${errs.joinToString(" | ")}" else ""
                                                     }
                                                 }.onFailure {

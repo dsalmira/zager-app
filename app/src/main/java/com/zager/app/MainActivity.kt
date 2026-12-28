@@ -44,6 +44,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -497,54 +498,52 @@ private fun ZagerOnlineApp(
         }
     }
 
-    DisposableEffect(lifecycleOwner, authToken, settings.keepBackgroundService, route) {
+    val latestAuthToken by rememberUpdatedState(authToken)
+    val latestKeepBg by rememberUpdatedState(settings.keepBackgroundService)
+    val latestRoute by rememberUpdatedState(route)
+    val latestRestoring by rememberUpdatedState(restoringSession)
+    val latestCurrentUserId by rememberUpdatedState(currentUser?.id)
+    var wasStopped by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     ZagerApp.isAppInForeground = true
-                    val tok = authToken
-                    if (tok != null) {
-                        api.ensureWebSocketConnected(ZagerPreferences.DEFAULT_SERVER_URL, tok)
-                        if (!restoringSession) {
-                            scope.launch { refreshServerConfig(manual = false) }
-                            scope.launch {
-                                api.getFriends(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { loaded ->
-                                    loaded.forEach { prefs.saveFriendAvatarFileId(it.id, it.avatarFileId) }
-                                    val openPeer = (route as? ZagerRoute.Chat)?.friendId
-                                    friends = if (openPeer != null) loaded.map { if (it.id == openPeer) it.copy(unreadCount = 0) else it } else loaded
-                                }
-                                api.getGroups(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { loaded ->
-                                    groups = loaded
-                                    currentUser?.id?.let { uid ->
-                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                            ZagerApp.localDb.saveGroups(uid, loaded)
+                    if (wasStopped) {
+                        wasStopped = false
+                        val tok = latestAuthToken
+                        if (tok != null) {
+                            api.ensureWebSocketConnected(ZagerPreferences.DEFAULT_SERVER_URL, tok)
+                            if (!latestRestoring) {
+                                scope.launch { refreshServerConfig(manual = false) }
+                                scope.launch {
+                                    api.getFriends(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { loaded ->
+                                        loaded.forEach { prefs.saveFriendAvatarFileId(it.id, it.avatarFileId) }
+                                        val openPeer = (latestRoute as? ZagerRoute.Chat)?.friendId
+                                        friends = if (openPeer != null) loaded.map { if (it.id == openPeer) it.copy(unreadCount = 0) else it } else loaded
+                                    }
+                                    api.getGroups(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { loaded ->
+                                        groups = loaded
+                                        latestCurrentUserId?.let { uid ->
+                                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                ZagerApp.localDb.saveGroups(uid, loaded)
+                                            }
                                         }
                                     }
                                 }
-                                val openChatId = (route as? ZagerRoute.Chat)?.friendId
-                                if (!openChatId.isNullOrBlank()) {
-                                    api.getMessages(ZagerPreferences.DEFAULT_SERVER_URL, tok, openChatId).onSuccess { msgs ->
-                                        chatMessages = msgs
-                                        currentUser?.id?.let { uid -> prefs.saveCachedMessages(uid, openChatId, msgs) }
-                                    }
-                                }
-                                val openGroupId = (route as? ZagerRoute.GroupChat)?.groupId
-                                if (!openGroupId.isNullOrBlank()) {
-                                    api.getGroupMessages(ZagerPreferences.DEFAULT_SERVER_URL, tok, openGroupId).onSuccess { msgs ->
-                                        groupMessages = msgs
-                                    }
-                                }
                             }
+                        } else if (!latestRestoring) {
+                            scope.launch { refreshServerConfig(manual = false) }
                         }
-                    } else if (!restoringSession) {
-                        scope.launch { refreshServerConfig(manual = false) }
                     }
                 }
                 Lifecycle.Event.ON_PAUSE -> ZagerApp.isAppInForeground = false
                 Lifecycle.Event.ON_STOP -> {
-                    if (prefs.isAppLockEnabled() && authToken != null) pinLocked = true
-                    if (!settings.keepBackgroundService &&
-                        route !is ZagerRoute.Call &&
+                    wasStopped = true
+                    if (prefs.isAppLockEnabled() && latestAuthToken != null) pinLocked = true
+                    if (!latestKeepBg &&
+                        latestRoute !is ZagerRoute.Call &&
                         !com.zager.app.util.ListenTogetherService.isRunning
                     ) {
                         api.disconnectWebSocket()
@@ -1473,9 +1472,11 @@ private fun ZagerOnlineApp(
                 if (uid != null) {
                     ZagerApp.localDb.resetAllPendingBackoff(uid)
                     outboxWakeFlow.tryEmit(Unit)
-                    val tok = authToken
+                    val tok = latestAuthToken
                     if (tok != null && prefs.settings.value.notificationsEnabled) {
-                        syncFcmToken(tok, force = false)
+                        scope.launch(kotlinx.coroutines.Dispatchers.Main) {
+                            syncFcmToken(tok, force = false)
+                        }
                     }
                 }
             }

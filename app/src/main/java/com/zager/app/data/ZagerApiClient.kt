@@ -167,6 +167,7 @@ class ZagerApiClient {
                 val diag = json.optJSONObject("lastDiag")
                 PushStatusInfo(
                     fcmConfigured = json.optBoolean("fcmConfigured", false),
+                    fcmConfigError = json.optString("fcmConfigError").takeIf { it.isNotBlank() && it != "null" },
                     androidTokensCount = json.optInt("androidTokensCount", 0),
                     webSubsCount = json.optInt("webSubsCount", 0),
                     lastFcmOk = diag?.optInt("fcmOk", 0) ?: 0,

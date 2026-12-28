@@ -529,6 +529,7 @@ data class ActivityLeaderboardResult(
 
 data class PushStatusInfo(
     val fcmConfigured: Boolean,
+    val fcmConfigError: String? = null,
     val androidTokensCount: Int,
     val webSubsCount: Int,
     val lastFcmOk: Int = 0,
